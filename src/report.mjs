@@ -31,7 +31,7 @@ import { logGenerations } from './atomic.mjs';
 import { read as readQueue } from './queue.mjs';
 import { read as readSpool } from './spool.mjs';
 import { digestOf } from './capture-map.mjs';
-import { bySession } from './candidates.mjs';
+import { bySession, overLimited } from './candidates.mjs';
 import { STALE_SESSION_MS, RESIDUAL_FLOOR_CHARS, SWEEP_DEBOUNCE_MS, ORPHAN_CAP_DAYS, ORPHAN_CAP_MAX_PER_RUN, ORPHAN_CAP_DEBOUNCE_MS } from './config.mjs';
 import { blindSpots, noteSkip, isReal, residualFor, isStale, residualBySession, lastCensus } from './residual.mjs';
 import { MAX_FLUSH_PER_SWEEP } from './sweep.mjs';
@@ -199,6 +199,8 @@ async function compare() {
   console.log(`  queue entries with an id : ${sum('queued')}`);
   console.log(`  in the record corpus     : ${sum('agreed')}`);
   console.log(`  awaiting sync (owed)     : ${sum('owed', true)}   <- expected; the backlog draining`);
+  // Without this, an account stuck at its limit shows only a growing `owed` labelled "expected".
+  if (overLimited()) console.log('  spooled writes paused: account at a usage or credit limit (402)');
   console.log(`  quarantined (redaction gate) : ${sum('quarantined', true)}   <- expected; the gate working as designed, NOT a loss`);
   console.log(`  PARKED (lost)            : ${sum('parked', true)}   <- should be 0`);
   console.log(`  never spooled            : ${sum('unspooled', true)}   <- should be 0`);
@@ -382,6 +384,7 @@ async function main() {
 
   console.log(`Memory loop report — ${gens.length} log generation(s), ${lines.length} lines`);
   console.log(`  window: ${span[0]} .. ${span[1]}\n`);
+  if (overLimited()) console.log('  spooled writes paused: account at a usage or credit limit (402)\n');
 
   if (mode === '--served') {
     const { freq, sessions } = servedSet();
@@ -411,7 +414,7 @@ async function main() {
       for (const r of res) {
         // Three states, not two, and the third is the one the sweep added: a stale session that has
         // ALREADY been flushed still shows a residual (a failed or partial drain holds the watermark
-        // honestly), and printing it as "awaiting flush" would send an operator looking for a sweep
+        // accurately), and printing it as "awaiting flush" would send an operator looking for a sweep
         // that already ran. → sweep.mjs § selectFlushable gate 4.
         const state = !isStale(r.ageMs, STALE_SESSION_MS) ? ''
           : r.sweptAt !== null && (r.lastStopAt === null || r.sweptAt >= r.lastStopAt) ? '  STALE, already SWEPT'
@@ -458,7 +461,7 @@ async function main() {
    * backlog, and AWAITING FLUSH is what the sweep has not yet reached.
    *
    * KEEP THE TWO SEPARATE. A swept session's residual does not necessarily go to zero — a distill
-   * that fails HOLDS the watermark, which is correct and honest — so folding "swept" into "flushed"
+   * that fails HOLDS the watermark, which is correct — so folding "swept" into "flushed"
    * would report success from the fact that we tried. `awaiting` is the number that should trend to
    * zero as the sweep drains the backlog; if `swept` grows while `awaiting` does not shrink, the
    * flushes are failing and this is where that shows up.

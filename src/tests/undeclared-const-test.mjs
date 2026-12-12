@@ -31,7 +31,7 @@
  *
  * SCOPE, stated rather than implied: UPPER_SNAKE_CASE names only. That is where this class of bug
  * actually lives (module constants are what get copied between files, and they are cheap to
- * resolve without real scope analysis), and it is honest about what it does not cover: locals,
+ * resolve without real scope analysis), and it is explicit about what it does not cover: locals,
  * camelCase, and dynamic access. A narrow check that runs beats a general one that doesn't exist.
  */
 import fs from 'node:fs';

@@ -478,6 +478,10 @@ console.log('\n=== 8. the spool: owed writes are immortal, parked ones are not =
     classifySpool(spoolF({ parked: [{ externalId: 'e9' }] }), NOW, W).action, 'prune');
   eq('...but not before its window',
     classifySpool(spoolF({ parked: [{ externalId: 'e9' }], mtimeMs: NOW }), NOW, W).action, 'keep');
+  // The spool is the only thing that says those candidates have no record; pruned, the orphan nudge
+  // and the orphan cap would read them as pending again. It lives as long as the queue that needs it.
+  eq('a spool its queue still relies on (pending candidates it marks parked/quarantined) is kept at any age',
+    classifySpool(spoolF({ parked: [{ externalId: 'e9' }], heldByQueue: 1 }), NOW, W).action, 'keep');
 }
 
 console.log('\n=== 8b. the applier deletes from the SPOOL dir — not the queue dir ===');

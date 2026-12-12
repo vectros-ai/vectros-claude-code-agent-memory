@@ -56,19 +56,21 @@ import { isHeld, claim, release } from './lock.mjs';
 import { lockFor } from './paths.mjs';
 import { settleByExternalId, bySession } from './candidates.mjs';
 import { collectOrphanCandidates, planOrphanCap, markOrphanCapChecked, orphanCapDisabled } from './orphan-cap.mjs';
-import { ORPHAN_CAP_DAYS } from './config.mjs';
+import { ORPHAN_CAP_DAYS, ORPHAN_CAP_MAX_PER_RUN } from './config.mjs';
 
 const REF = `auto:orphan-cap-${ORPHAN_CAP_DAYS}d`;
-// `why` is `classifyOrphanQueue`'s own human-readable verdict ("offered on N distinct days (>= cap)
-// with M still pending") — reused rather than re-deriving the day count here, so the reason a
-// candidate reads in `--list` always matches the reason the plan actually acted on.
+// The reason a candidate reads in `--list` states ITS OWN offer days (`offeredDays`, the count the cap
+// collected it on), not its queue's: a candidate that landed late was offered on fewer days than its
+// siblings. `why` (the queue's verdict) stands in only for an entry that carries no count of its own.
+const whyFor = (q, c) => (Number.isInteger(c.offeredDays)
+  ? `offered on ${c.offeredDays} distinct days (>= ${ORPHAN_CAP_DAYS})`
+  : q.why);
 const reasonFor = (why) => `${why} — auto-ignored by the orphan-cap backstop; `
   + '`dispose.mjs <sessionId> --reopen <cN>` undoes this if it was wrong.';
 
 /**
  * THE RECORD, NOT THE FILE, DECIDES WHO IS STILL PENDING AT ACT TIME. One `bySession` per
- * breaching queue (not per candidate — the plan already bounds the number of breaching queues per
- * run), returning a Map of externalId -> the record's CURRENT disposition/supersededBy. `null`
+ * breaching queue (not per candidate; `run` bounds how many queues one run reads), returning a Map of externalId -> the record's CURRENT disposition/supersededBy. `null`
  * means unreachable this run — every candidate in the queue is treated as `failed` (retried next
  * debounced run), never as "still pending" by default: silence must never read as permission.
  *
@@ -135,7 +137,8 @@ async function main() {
 /** The actual body, unchanged in shape from before the lock was added — split out so the lock's
  * try/finally in `main()` wraps it cleanly rather than indenting the whole function one level. */
 async function run(apply, triggeringSid) {
-  const plan = planOrphanCap({ queues: collectOrphanCandidates() });
+  const queues = collectOrphanCandidates();
+  const plan = planOrphanCap({ queues });
   if (!plan.breach.length) {
     hlog('orphan-cap', `nothing to settle (scanned ${plan.stats.scanned}, ${plan.stats.breaching} breaching but already cleared since the parent's check)`, triggeringSid);
     markOrphanCapChecked();
@@ -147,35 +150,58 @@ async function run(apply, triggeringSid) {
     // the next real spawn still finds the same breach and acts on it).
     hlog('orphan-cap', `DRY RUN — would auto-ignore ${plan.stats.candidatesToSettle} candidate(s) `
       + `across ${plan.breach.length} queue(s); re-run with --apply to actually settle`, triggeringSid);
-    console.log(`DRY RUN — would auto-ignore ${plan.stats.candidatesToSettle} candidate(s) across ${plan.breach.length} queue(s):`);
+    // "Up to": the apply run reads each candidate's record and skips one with none, or one already settled.
+    console.log(`DRY RUN — would auto-ignore up to ${plan.stats.candidatesToSettle} candidate(s) across ${plan.breach.length} queue(s):`);
     for (const q of plan.breach) console.log(`  ${q.sid}: ${q.why}`);
     if (plan.deferred.length) console.log(`  ${plan.stats.candidatesDeferred} candidate(s) across ${plan.deferred.length} queue(s) deferred past the per-run cap`);
     console.log('\nre-run with --apply to actually settle.');
     return;
   }
 
+  /**
+   * THE PER-RUN CAP COUNTS WRITES, NOT CANDIDATES TRIED. `plan.breach` is cut to the cap assuming every
+   * candidate in it can be settled. One that turns out to have no record (`missing`) writes nothing,
+   * and the plan takes candidates in the same order every run, so a run that spent its budget on
+   * missing ones would spend it on the same ones next run, and the settleable candidates behind them
+   * would never be reached. So the worker walks the breaching candidates in plan order and stops
+   * when it has made `ORPHAN_CAP_MAX_PER_RUN` writes: the blast-radius rail still bounds what one run
+   * can write. `collectOrphanCandidates` already drops the candidates the spool says have no record;
+   * this covers the ones it cannot see.
+   *
+   * READS ARE BOUNDED TOO. One `bySession` per queue read, at most `ORPHAN_CAP_MAX_PER_RUN` queues a
+   * run, and the run stops at the first unreachable read: a store that is down for one queue is down
+   * for the next, and N sequential failures would only delay the same retry.
+   */
+  const max = ORPHAN_CAP_MAX_PER_RUN;
+  const all = planOrphanCap({ queues, opts: { maxPerRun: Number.POSITIVE_INFINITY } }).breach;
   let settled = 0;
   let missing = 0;
   let failed = 0;
   let alreadySettled = 0;
-  for (const q of plan.breach) {
+  let deferred = 0;
+  let touched = 0;
+  let unreachable = false;
+  for (const q of all) {
+    if (settled >= max || touched >= max || unreachable) { deferred += q.pending.length; continue; }
+    touched++;
     const fresh = await currentlyPending(q.sid);
-    if (fresh === null) { failed += q.pending.length; continue; } // unreachable — retried next debounced run
-    for (const c of q.pending) {
+    if (fresh === null) { failed += q.pending.length; unreachable = true; continue; } // unreachable — retried next debounced run
+    for (const [i, c] of q.pending.entries()) {
+      if (settled >= max) { deferred += q.pending.length - i; break; }
       if (!c.externalId) { missing++; continue; } // predates dual-write — needs a one-time migration, outside this worker's reach
       const rec = fresh.get(c.externalId);
       if (!rec) { missing++; continue; } // no record at all for this externalId — same pre-dual-write population, not this worker's
       if (rec.disposition !== 'pending' || rec.supersededBy) { alreadySettled++; continue; } // a human (or a concurrent run) already resolved this — never overwrite
-      const r = await settleByExternalId(c.externalId, 'ignored', { ref: REF, resolved: reasonFor(q.why) });
+      const r = await settleByExternalId(c.externalId, 'ignored', { ref: REF, resolved: reasonFor(whyFor(q, c)) });
       if (r === null) { failed++; continue; } // unreachable — retried next debounced run, nothing lost
       if (r.missing) { missing++; continue; } // no matching record for this externalId — nothing to settle
-      backupToFile(q.sid, c.externalId, q.why);
+      backupToFile(q.sid, c.externalId, whyFor(q, c));
       settled++;
     }
   }
-  hlog('orphan-cap', `${settled} candidate(s) auto-ignored across ${plan.breach.length} queue(s) `
+  hlog('orphan-cap', `${settled} candidate(s) auto-ignored, ${touched} queue(s) read${unreachable ? ' (stopped at the first unreachable read)' : ''} `
     + `(${missing} missing/no-record, ${failed} unreachable, ${alreadySettled} already resolved by someone else — retried/skipped, never overwritten), `
-    + `${plan.stats.candidatesDeferred} deferred past the per-run cap`, triggeringSid);
+    + `${deferred} deferred past the per-run cap`, triggeringSid);
   // Stamped on completion (not on spawn, unlike capture.mjs's markSwept pattern) — this worker,
   // unlike the distiller, does the network work itself rather than farming it out further, so
   // there is no asymmetric-cost argument for marking early; a crash before this line simply means

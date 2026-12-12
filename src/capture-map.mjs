@@ -46,7 +46,7 @@ export function mapCapture(c, { sessionId, all, offset, uuid, proposedAt, origin
    *
    * NULL IS A REAL ANSWER, not a failure: a queue entry written before externalIds were minted has
    * no externalId, so a correction to it cannot cite a row that was never written. The correction
-   * is still proposed — it just lands without the pointer, which is honest.
+   * is still proposed — it just lands without the pointer, which is accurate.
    */
   const revisesXid = isRevise ? (all.get(c.revises)?.externalId ?? null) : null;
 

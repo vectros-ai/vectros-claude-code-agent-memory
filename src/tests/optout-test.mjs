@@ -428,8 +428,9 @@ console.log('\n=== 12. the orphan cap never settles an excluded session\'s candi
   const mkBreaching = (cwd) => {
     const sid = randomUUID();
     markCwd(sid, cwd);
-    append(sid, { op: 'propose', externalId: randomUUID(), title: 't', body: 'b', kind: 'observation', dest: 'memory' });
-    for (let d = 1; d <= 8; d++) append(sid, { at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone' });
+    const id = randomUUID();
+    append(sid, { op: 'propose', externalId: id, title: 't', body: 'b', kind: 'observation', dest: 'memory' });
+    for (let d = 1; d <= 8; d++) append(sid, { at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone', ids: [id] });
     return sid;
   };
   const ex = mkBreaching(EXD);
@@ -520,9 +521,10 @@ console.log('\n=== 13c. the nudge and the orphan cap resolve a STATE-recorded or
   };
   for (const [name, seed] of Object.entries(variants)) {
     const sid = randomUUID();
-    append(sid, { op: 'propose', externalId: randomUUID(), title: 't', body: 'b', kind: 'observation', dest: 'memory' });
+    const id = randomUUID();
+    append(sid, { op: 'propose', externalId: id, title: 't', body: 'b', kind: 'observation', dest: 'memory' });
     append(sid, { op: 'swept', residual: 9000 });
-    for (let d = 1; d <= 8; d++) append(sid, { at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone' });
+    for (let d = 1; d <= 8; d++) append(sid, { at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone', ids: [id] });
     seed(sid);
     const isExcluded = excludedSessionCheck({ config: { dirs: [EXD], included: [], problem: null } });
     const none = excludedSessionCheck({ config: { dirs: [], included: [], problem: null } });
@@ -546,9 +548,10 @@ console.log('\n=== 13d. a project dir that is a PARENT of a later-excluded direc
   // BOTH were recorded; EXD is excluded afterwards.
   const sid = randomUUID();
   markCwd(sid, sub(EXD, 'src'), ROOT);
-  append(sid, { op: 'propose', externalId: randomUUID(), title: 't', body: 'PARENT-PROJECT-BODY-q7', kind: 'observation', dest: 'memory' });
+  const pid = randomUUID();
+  append(sid, { op: 'propose', externalId: pid, title: 't', body: 'PARENT-PROJECT-BODY-q7', kind: 'observation', dest: 'memory' });
   append(sid, { op: 'swept', residual: 9000 });
-  for (let d = 1; d <= 8; d++) append(sid, { at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone' });
+  for (let d = 1; d <= 8; d++) append(sid, { at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone', ids: [pid] });
   const f = path.join(os.tmpdir(), `optout-parent-${randomUUID()}.jsonl`);
   fs.writeFileSync(f, JSON.stringify({ type: 'assistant', message: { content: 'x'.repeat(6000) } }) + '\n');
   seedState(sid, { cwd: sub(EXD, 'src'), projectDir: ROOT, transcriptPath: f, lastStopAt: Date.now() - 3 * DAY });

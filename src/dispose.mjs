@@ -10,7 +10,8 @@
  *   node dispose.mjs <sessionId> c1=stored:<record-uuid> \
  *                                c2=ignored:covered:docs/gotchas/known-rename-issue.md \
  *                                c3=documented:docs/CONVENTIONS.md#diagnosis-discipline \
- *                                c4=ignored:point-in-time, not durable
+ *                                "c4=ignored:point-in-time, not durable" \
+ *                                "c5=ignored:could not be verified"
  *   node dispose.mjs <sessionId> --reopen c2 the cited doc was stale; the claim is true
  *
  * `<sessionId>` accepts either the full id or an unambiguous prefix of one — the same short form
@@ -19,7 +20,7 @@
  * pending candidates" (see `resolveSessionId` below for why this matters).
  *
  * WHY EVERY CLAIM IS VERIFIED
- * A disposition is irreversible in the only sense that matters: a disposed candidate is never
+ * A disposition is final unless someone reopens it: a disposed candidate is never
  * re-offered (that is the whole point — nothing nags, nothing drops on a clock). So a FALSE claim
  * does not merely mis-file the candidate, it destroys it. `stored:<id>` with a typo'd uuid marks
  * the memory handled and loses it forever, and the agent making the claim cannot detect this:
@@ -569,7 +570,7 @@ function docExists(ref) {
      *
      * The discriminator is EXISTENCE, not insideness: an escaped candidate that exists is a real
      * wrong-worktree citation and deserves the specific diagnosis; an escaped candidate that does
-     * not exist is just a typo, and "does not exist" is the honest answer.
+     * not exist is just a typo, and "does not exist" is the accurate answer.
      */
     const escaped = bases.find((q) => !inside(q) && fs.existsSync(q))
       || (bases.some(inside) ? null : bases.find((q) => !inside(q)));
@@ -678,9 +679,9 @@ function renderList(rq, sessionId) {
     console.log('');
   }
   const self = `node "${process.argv[1]}"`;
-  console.log('Dispose:  ' + self + ' ' + sessionId + ' c1=stored:<uuid> c2=documented:<path#anchor> c3=ignored:covered:<path|§N|uuid>');
+  console.log('Dispose:  ' + self + ' ' + sessionId + ' c1=stored:<uuid> c2=documented:<path#anchor> c3=ignored:covered:<path|§N|uuid> "c4=ignored:could not be verified"');
   console.log('  `ignored:covered:<ref>` is CHECKED — the citation must resolve. Bare `ignored:<reason>` is NOT');
-  console.log('  checked; use it only when there is genuinely nothing to cite (not durable, point-in-time).');
+  console.log('  checked; use it only when there is genuinely nothing to cite (could not be verified, not durable, point-in-time).');
   console.log('Undo:     ' + self + ' ' + sessionId + ' --reopen <cN> [why]   # a wrong `ignored` is recoverable');
 }
 
@@ -913,7 +914,7 @@ async function main() {
       return;
     }
     // The audit trail — including whether this claim was VERIFIED or taken on trust, which is the
-    // distinction that matters most for an irreversible disposition.
+    // distinction that matters most for a disposition nothing re-offers.
     const checked = s.disposition === 'ignored' && !/^covered:/i.test(s.ref || '') ? 'UNVERIFIED' : 'verified';
     audit(sessionId, `${s.id} -> ${s.disposition} (${checked}) ${s.ref || '(no ref)'}`
       + (s.note && s.note !== s.ref ? ` [resolved: ${s.note}]` : ''));

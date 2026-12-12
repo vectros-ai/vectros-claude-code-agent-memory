@@ -42,7 +42,7 @@
  *                                                 would re-offer a claim a later run already
  *                                                 CORRECTED. Disposal and supersession are different
  *                                                 facts and are tracked separately.
- *   { op:'handed',   at, toSid }                — an orphaned queue was SURFACED to a live session
+ *   { op:'handed',   at, toSid, ids? }              — an orphaned queue was SURFACED to a live session
  *                                                 for disposal. The claim that stops one dead
  *                                                 session's candidates reaching N agents at once;
  *                                                 it EXPIRES (see `handedAt`) so a session that
@@ -105,6 +105,8 @@ export function append(sessionId, ev) {
  *   all     — every candidate ever proposed, by id (so a REVISE can cite what it corrects).
  *   handedAt / handedTo — ms epoch and recipient sid of the LAST `handed` event, or null. The
  *             orphan nudge's cross-session claim. → sweep.mjs `orphanedPending`.
+ *   heldIds — the candidate ids any `handed` event named for the current `handedTo`: what that session
+ *             has been shown. A renewal may name only these. → sweep.mjs `planClaimRenewals`.
  *   sweptAt — ms epoch of the LAST `swept` event, or null. The stale-queue sweep's "somebody
  *             already flushed this session's tail" marker. Null is the normal case for every live session.
  *   cwd / projectDir — the directories recorded by the FIRST `cwd` event, or null (a queue from
@@ -139,7 +141,7 @@ export function read(sessionId) {
     // The SAME SHAPE on every path — `disposed`/`superseded` included. A return whose fields depend
     // on which branch produced it makes every consumer guard (`q.disposed?.has`), and one that
     // forgets is a silent wrong answer.
-    const empty = (state) => ({ offset: 0, pending: [], all: new Map(), events: 0, sweptAt: null, handedAt: null, handedTo: null, cwd: null, projectDir: null, disposed: new Set(), superseded: new Set(), dispositions: new Map(), state });
+    const empty = (state) => ({ offset: 0, pending: [], all: new Map(), events: 0, sweptAt: null, handedAt: null, handedTo: null, heldIds: new Set(), cwd: null, projectDir: null, disposed: new Set(), superseded: new Set(), dispositions: new Map(), state });
     if (e.code === 'ENOENT') return empty('fresh');
     hlog('queue', `READ FAILED (${e.code}) — refusing to report an offset; capture will skip this tick`, sessionId);
     return empty('corrupt');
@@ -149,6 +151,7 @@ export function read(sessionId) {
   let sweptAt = null;
   let handedAt = null;
   let handedTo = null;
+  const idsHandedTo = new Map(); // toSid -> Set of the candidate ids its claims named
   let cwd = null;
   let projectDir = null;
   /**
@@ -230,6 +233,10 @@ export function read(sessionId) {
       // must reflect the CURRENT holder rather than the first one.
       const t = Date.parse(e.at);
       if (Number.isFinite(t)) { handedAt = t; handedTo = e.toSid ?? null; }
+      if (typeof e.toSid === 'string' && Array.isArray(e.ids)) {
+        if (!idsHandedTo.has(e.toSid)) idsHandedTo.set(e.toSid, new Set());
+        for (const id of e.ids) if (typeof id === 'string' && id) idsHandedTo.get(e.toSid).add(id);
+      }
     } else if (e.op === 'cwd') {
       // FIRST WINS. The point of the field is where the session ORIGINATED, so a later event (a
       // second hook run that saw a different directory) must not move it.
@@ -252,7 +259,8 @@ export function read(sessionId) {
     }
   }
   const pending = [...all.values()].filter((c) => !disposed.has(c.id) && !superseded.has(c.id));
-  return { offset, pending, all, events, sweptAt, handedAt, handedTo, cwd, projectDir, disposed, superseded, dispositions, state: 'ok' };
+  const heldIds = (handedTo !== null && idsHandedTo.get(handedTo)) || new Set();
+  return { offset, pending, all, events, sweptAt, handedAt, handedTo, heldIds, cwd, projectDir, disposed, superseded, dispositions, state: 'ok' };
 }
 
 /**
@@ -284,7 +292,7 @@ export function markCaptured(sessionId, offset) {
  *
  *   mark on spawn, worker dies  → this idle episode is not retried. The residual STAYS VISIBLE in
  *                                 report.mjs (the watermark did not move — a failed distill holds
- *                                 it honestly), so the loss is measured, not silent, and a resumed
+ *                                 it accurately), so the loss is measured, not silent, and a resumed
  *                                 session becomes eligible again the moment it Stops.
  *   don't mark, worker dies     → every sweep for the rest of that session's life re-spawns a
  *                                 distiller that fails the same way. An unbounded billed retry
@@ -323,6 +331,10 @@ export function markSwept(sessionId, residual) {
  * land within milliseconds of each other. Closing it properly needs the per-session lock the sweep
  * uses, which is a heavier mechanism than a nudge warrants today.
  */
-export function markHanded(sessionId, toSid) {
-  return append(sessionId, { op: 'handed', toSid });
+export function markHanded(sessionId, toSid, ids = []) {
+  // `ids`: the candidates this claim offers. The orphan cap counts offer days PER CANDIDATE from them
+  // (orphan-cap.mjs `handedDaysById`), so a candidate offered later than its queue is not charged the
+  // queue's earlier days.
+  const offered = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string' && id) : [];
+  return append(sessionId, { op: 'handed', toSid, ...(offered.length ? { ids: offered } : {}) });
 }

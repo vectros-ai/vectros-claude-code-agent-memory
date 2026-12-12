@@ -13,7 +13,7 @@
  *      case 2c asserts "an empty store injects NOTHING"; it fails on this machine because
  *      `nudge.mjs`'s cross-session orphan block finds a REAL orphaned queue belonging to a REAL
  *      other session, sitting in the one shared directory no test can point away from. Its
- *      precondition catches it and says so honestly — `ctx was 3689c` — so the failure is loud
+ *      precondition catches it and says so plainly — `ctx was 3689c` — so the failure is loud
  *      rather than silent, but the test cannot be fixed without a seam to isolate.
  *   3. A REAPER CANNOT BE TESTED. The thing under test walks `state/` and deletes from it.
  *      With one hardcoded root, exercising it means pointing it at the developer's own 5,779 live
@@ -137,6 +137,12 @@ export const sweepMarker = () => inMemoryHome('last-swept');
  * Deleting it forces an immediate retry, which is the manual override. → candidates.mjs.
  */
 export const candidateSchemaGapFile = () => inMemoryHome('candidate-schema-absent');
+/**
+ * "The account is at a credit or usage limit: the store answered 402." Same shape as the schema-gap
+ * marker above: its MTIME is the payload, fresher than `SPOOL_OVER_LIMIT_RECHECK_MS` means the spool
+ * does not try, and deleting it forces an immediate retry. → candidates.mjs, spool.mjs.
+ */
+export const overLimitBaseFile = () => inMemoryHome('over-limit');
 
 /**
  * Per-session paths. `slug` is shared rather than re-spelled: `queue.mjs`, `capture.mjs`,

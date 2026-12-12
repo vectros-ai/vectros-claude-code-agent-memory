@@ -221,7 +221,7 @@ export function readJsonSafe(file, defaults = {}) {
    * creds.mjs, config.mjs), so a root that is not a plain object is never usable to any of them.
    * `[{"CONTEXT_CAP": 8000}]` in a config file, or an array root in a hand-authored
    * `credentials.json`, would otherwise read as a perfectly clean parse with nothing applied and
-   * nothing said. `damaged` is the honest state: the bytes were read, and their content is not usable.
+   * nothing said. `damaged` is the accurate state: the bytes were read, and their content is not usable.
    */
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {

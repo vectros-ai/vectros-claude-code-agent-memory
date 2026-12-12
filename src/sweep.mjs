@@ -22,7 +22,7 @@
  *   • NOT a new watermark. The worker is spawned with `(sessionId, transcriptPath, offset)`,
  *     identical to the normal path, and marks only what it actually read. NO NEW WATERMARK PATH
  *     MEANS THE 72%-DROP BUG CANNOT REOPEN THROUGH THIS CHANGE. We add a trigger, not a marker.
- *   • NOT a solution to paused-vs-done, because it does not need one. The watermark is honest, so an
+ *   • NOT a solution to paused-vs-done, because it does not need one. The watermark is accurate, so an
  *     early flush of a merely-paused session costs at most one extra Haiku call; when it resumes,
  *     the next gate drains the new delta from the advanced watermark.
  *   • NOT a phantom-spend regression. Desktop spawns ~1-2 phantom Stops per minute and the current
@@ -42,6 +42,8 @@ import { spawn } from 'node:child_process';
 import { hlog } from './hooklog.mjs';
 import { lockFor, queueDir, stateDir, sweepMarker, slug, SID_DISPLAY_LEN } from './paths.mjs';
 import { read as readQueue, markSwept } from './queue.mjs';
+import { noRecordIds } from './spool.mjs';
+import { orphanShown } from './nudge.mjs';
 import { isHeld, claim, release } from './lock.mjs';
 import { excludedSessionCheck } from './exclusion.mjs';
 // NOT `noteSkip`: this module deliberately routes its receipts to `hlog` instead — the blind-spot
@@ -95,7 +97,7 @@ export const SWEEP_MARKER = () => sweepMarker();
 /**
  * Is a sweep due? The marker's mtime against `debounceMs`.
  *
- * FAIL-OPEN TOWARD SWEEPING, and be honest about what that costs: an unreadable marker costing NO
+ * FAIL-OPEN TOWARD SWEEPING, and be explicit about what that costs: an unreadable marker costing NO
  * sweeps is the tail loss returning silently, which is worse than an extra scan — but the scan is
  * NOT free. It parses every stale session's transcript that is not already swept (MEASURED: 1695 ms
  * / 155 MB against a 10-session backlog; ~10 ms once those are swept, via `skipSwept`). It is not
@@ -270,16 +272,26 @@ export function planClaimRenewals({ orphans = [], pick = null, delivered = false
   // falls back to it, so a claim keyed on it is held by everyone and released by no one.
   if (typeof sessionId !== 'string' || !sessionId.trim()) return [];
   const plan = new Map();
-  if (pick && delivered) plan.set(pick.sid, 'claimed on delivery');
+  /**
+   * `ids`: the candidates this claim counts as OFFERED, from which the orphan cap counts each candidate's
+   * own offer days. A claim on delivery names the candidates the block listed by name (`orphanShown`, the
+   * renderer's own list), not the ones it only counted in "… and N more". A renewal shows nothing, so it
+   * names only candidates an earlier claim already named for this session (`heldIds`) and that are still
+   * pending. A candidate is not charged a day until a block has listed it, however long the hold is renewed;
+   * one past the block's limit starts once those ahead of it settle.
+   */
+  const idsOf = (cs) => (cs ?? []).map((c) => c.externalId).filter(Boolean);
+  if (pick && delivered) plan.set(pick.sid, { why: 'claimed on delivery', ids: idsOf(orphanShown(pick)) });
   for (const o of orphans) {
     if (o.handedTo !== sessionId) continue;      // not ours to renew
     if (plan.has(o.sid)) continue;               // already claiming it this turn
     // An unknown/garbled `handedAt` re-stamps rather than skipping: one append, versus a claim we
     // believe we hold silently ageing out from under us.
     if (typeof o.handedAt === 'number' && (nowMs - o.handedAt) < renewEveryMs) continue;
-    plan.set(o.sid, 'renewed');
+    const shown = new Set(o.heldIds ?? []);
+    plan.set(o.sid, { why: 'renewed', ids: idsOf(o.pending).filter((id) => shown.has(id)) });
   }
-  return [...plan].map(([sid, why]) => ({ sid, why }));
+  return [...plan].map(([sid, { why, ids }]) => ({ sid, why, ids }));
 }
 
 /**
@@ -302,7 +314,7 @@ export function planClaimRenewals({ orphans = [], pick = null, delivered = false
  * and two agents settling one queue is how a candidate gets disposed twice on two different
  * judgements. This is a scoped widening of the candidate-pressure trigger, not a global one.
  */
-export function orphanedPending(nowMs, { staleMs, stateDir, queueDir, forSid = null, readQueue: readQ = readQueue, listQueues = defaultListQueues, readLastStopAt = defaultReadLastStopAt, handedTtlMs = HANDED_TTL_MS, isExcluded = excludedSessionCheck() } = {}) {
+export function orphanedPending(nowMs, { staleMs, stateDir, queueDir, forSid = null, readQueue: readQ = readQueue, listQueues = defaultListQueues, readLastStopAt = defaultReadLastStopAt, handedTtlMs = HANDED_TTL_MS, isExcluded = excludedSessionCheck(), noRecord = noRecordIds } = {}) {
   // (`HANDED_TTL_MS` lives in config.mjs's SPEC with its three sweep siblings — it is an n=0 guess
   //  and the one an operator turns when a stranded claim blocks a queue, which is exactly what that
   //  seam is for. It was briefly a bare source `const` here, bypassing the file's own
@@ -371,9 +383,24 @@ export function orphanedPending(nowMs, { staleMs, stateDir, queueDir, forSid = n
     }
     const ageMs = ageOf(readLastStopAt(sid, stateDir), nowMs);
     if (!isStale(ageMs, staleMs)) continue;        // live or merely paused — its agent owns its queue
+    /**
+     * ONLY WHAT SOMEONE CAN SETTLE NOW. A candidate whose write was parked or quarantined has no
+     * record, so `dispose.mjs` cannot address it and the orphan cap cannot settle it; one whose write
+     * is still owed has none YET. Offering either kept a queue on offer, re-injected into every session
+     * that held it, and an owed one gathered offer-days nobody could act on, so the cap could ignore it
+     * the moment its write landed. An owed candidate is offered once its write lands. Filtered at read
+     * time, after the cheaper gates above, so the spool is read only for a queue that would be offered.
+     * → spool.mjs `noRecordIds` for why this is a filter and not a settlement.
+     */
+    const { unrecordable, owed } = noRecord(sid);
+    const pending = (unrecordable.size || owed.size)
+      ? q.pending.filter((c) => !unrecordable.has(c.externalId) && !owed.has(c.externalId))
+      : q.pending;
+    if (!pending.length) continue;
     // `handedTo` rides along so recall can tell "I already hold this" from "this is new to me" —
     // the difference between RENEWING a claim and making one. → recall.mjs's renewal block.
-    out.push({ sid, ageMs, pending: q.pending, handedTo: q.handedTo ?? null, handedAt: q.handedAt ?? null });
+    // `heldIds`: the candidates the holder has been shown, the only ones a renewal may name.
+    out.push({ sid, ageMs, pending, handedTo: q.handedTo ?? null, handedAt: q.handedAt ?? null, heldIds: [...(q.heldIds ?? [])] });
   }
   // Most-pending first: with one orphan surfaced per turn, that is the largest block of unsettled
   // learning, and it drains the backlog fastest.

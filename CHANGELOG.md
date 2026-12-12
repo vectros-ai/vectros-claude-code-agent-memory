@@ -3,6 +3,40 @@
 All notable changes to `@vectros-ai/claude-code-agent-memory` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.15.2 — 2026-12-11
+
+Pre-1.0 / beta.
+
+To use this version, update the package and run `claude-code-agent-memory init` again: the hooks run from the deployed
+copy, not from the installed package.
+
+### Added
+
+- **`VECTROS_MEM_SPOOL_OVER_LIMIT_RECHECK_MS` sets how long the spool waits after a `402` before it tries again.** The
+  default is 3600000 ms (one hour) and the range is 60000 to 86400000.
+
+### Fixed
+
+- **A memory whose write is refused with `402` (the account is at a credit or usage limit) stays owed and is written once the
+  limit is raised or the period resets.** It is not charged a retry and is never parked for it. After a `402` the spool stops
+  sending until the wait above has passed, then tries once more; `report.mjs` prints `spooled writes paused` while it waits,
+  and deleting the `over-limit.*` file in the runtime directory makes the next flush try at once.
+- **A candidate that has no record is not offered for settling and is not auto-ignored.** That is a candidate whose write
+  was refused until its retries ran out, or that the redaction check held back; `report.mjs` counts it under PARKED or
+  quarantined. A candidate whose write has not landed yet is offered once it lands.
+
+### Changed
+
+- **The candidates block, `CLAUDE.md.sample` and the README say to settle a candidate you cannot verify as
+  `ignored:could not be verified`, and that `--reopen` undoes a wrong `ignored`.** While the orphan-cap backstop is on, the
+  block also says after how many days of being offered an unsettled candidate is auto-ignored.
+- The orphan-cap dry run prints how many candidates it would try to auto-ignore, as "up to" that number: when it runs, a
+  candidate with no record, or one already settled, is skipped.
+
+### Documentation
+
+- **The README lists `--help` and `--version`, and describes the pause after a `402`.**
+
 ## 0.15.1 — 2026-10-25
 
 Pre-1.0 / beta.

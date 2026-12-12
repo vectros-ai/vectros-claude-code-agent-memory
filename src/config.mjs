@@ -693,6 +693,17 @@ export const SPEC = {
       + 'context costs ~1 failed call/hour instead of ~2/minute, short enough that provisioning '
       + 'the schema heals the loop without anyone clearing a file.',
   },
+  SPOOL_OVER_LIMIT_RECHECK_MS: {
+    def: 60 * 60_000,
+    env: 'VECTROS_MEM_SPOOL_OVER_LIMIT_RECHECK_MS',
+    parse: posInt(60_000, 24 * 60 * 60_000),
+    note: 'n=0 — how long the spool stops attempting writes after the store answers 402 (the account '
+      + 'is at a credit or usage limit). Every spooled write runs the redaction classifier, a paid '
+      + 'model call, before its request, so without this an account that stays over its limit for '
+      + 'weeks would pay a classifier call and a refused write per drained session on every Stop. '
+      + 'Same file-marker design and the same default as CANDIDATE_SCHEMA_RECHECK_MS: about one '
+      + 'attempt an hour, and writes resume on their own within an hour of the limit lifting.',
+  },
 
   /**
    * ── HIT RENDERING. Display bounds on STORE-AUTHORED text, which is why they are caps at all:
@@ -805,7 +816,7 @@ export const SPEC = {
     note: 'n=0 — how recently a record must have been created for a `stored:<id>` claim to be '
       + 'accepted as THIS session\'s work. The gate exists so an agent cannot settle a candidate by '
       + 'citing a record someone else wrote months ago; too tight and a slow verification pass '
-      + 'fails honest claims, too loose and the check stops meaning anything.',
+      + 'fails true claims, too loose and the check stops meaning anything.',
   },
 
   /**
@@ -1481,6 +1492,7 @@ export const CANDIDATE_MAX_PAGES = V.CANDIDATE_MAX_PAGES;
 export const CLASSIFIER_TIMEOUT_MS = V.CLASSIFIER_TIMEOUT_MS;
 export const QUEUE_BODY_MAX_CHARS = V.QUEUE_BODY_MAX_CHARS;
 export const CANDIDATE_SCHEMA_RECHECK_MS = V.CANDIDATE_SCHEMA_RECHECK_MS;
+export const SPOOL_OVER_LIMIT_RECHECK_MS = V.SPOOL_OVER_LIMIT_RECHECK_MS;
 export const SPOOL_MAX_ATTEMPTS = V.SPOOL_MAX_ATTEMPTS;
 export const SPOOL_FLUSH_MAX_PER_RUN = V.SPOOL_FLUSH_MAX_PER_RUN;
 export const SPOOL_DRAIN_MAX_SESSIONS = V.SPOOL_DRAIN_MAX_SESSIONS;

@@ -71,8 +71,12 @@ function recordDisposition(externalId) {
   const rec = [...server.store.values()].find((r) => r.typeName === 'candidate' && r.externalId === externalId);
   return rec ? rec.payload.disposition : undefined;
 }
+/** Offer on `days`, each claim naming every candidate proposed so far, as a real claim does. */
 function offerOn(sid, days) {
-  for (const d of days) fs.appendFileSync(path.join(queueDir(), `${sid}.jsonl`), JSON.stringify({ at: `${d}T12:00:00.000Z`, op: 'handed', toSid: randomUUID() }) + '\n');
+  const f = path.join(queueDir(), `${sid}.jsonl`);
+  const ids = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    .filter((e) => e.op === 'propose' && e.externalId).map((e) => e.externalId);
+  for (const d of days) fs.appendFileSync(f, JSON.stringify({ at: `${d}T12:00:00.000Z`, op: 'handed', toSid: randomUUID(), ids }) + '\n');
 }
 function seedBreaching(sid, title, days) {
   const externalId = `${sid}:${randomUUID()}`;

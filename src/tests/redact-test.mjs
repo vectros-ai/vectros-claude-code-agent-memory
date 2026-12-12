@@ -51,7 +51,7 @@ console.log('=== 1. scanSecrets — redact-in-place for known-shape secrets ==='
   check('the secret value is gone', !r.redacted.body.includes('wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'), r.redacted.body);
 }
 {
-  // This package's OWN partner-API key format (sk_/ssk_ + live/test + 28+ chars) — the credential
+  // This package's OWN Vectros API key format (sk_/ssk_ + live/test + 28+ chars) — the credential
   // this tool itself uses, and the single most likely secret to appear in one of its own transcripts.
   const fields = { title: 't', body: 'VECTROS_API_KEY was ssk_live_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6' + ', rotated' };
   const r = scanSecrets(fields);

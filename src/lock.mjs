@@ -68,7 +68,7 @@ export const STALE_MS = LOCK_STALE_MS;
  *
  * `capture.mjs` asks about its OWN session's lock, `sweep.mjs` about a FOREIGN session's, and
  * `orphan-cap-worker.mjs` about its own worker lock (`tag: 'orphan-cap'`). `tag` keeps the receipt
- * honest: a line about a foreign session's lock, written on the `capture`
+ * accurate: a line about a foreign session's lock, written on the `capture`
  * channel under that foreign sid, names the wrong subject — the failure mode this module's own
  * `release` guards against.
  */

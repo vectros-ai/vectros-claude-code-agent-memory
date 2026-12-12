@@ -112,7 +112,7 @@ export function isStale(ageMs, staleMs) {
  *     residual as the whole arc.
  *   • an unreadable/rotated/locked TRANSCRIPT — `transcriptLength` collapses "unreadable" and "0
  *     chars" into the same `0`, so a bare 0 cannot be trusted. But a transcript is APPEND-ONLY: once
- *     its watermark (`offset`) has advanced past 0, an honest read cannot come back 0. So
+ *     its watermark (`offset`) has advanced past 0, a correct read cannot come back 0. So
  *     `total === 0 && offset > 0` is exactly the "the file is gone or unreadable" signal, and it is
  *     logged as a blind spot rather than reported as `residual: 0`. This matters because it BIASES
  *     the headline number: stale (>24h) sessions are the ones most likely to have lost their
@@ -121,7 +121,7 @@ export function isStale(ageMs, staleMs) {
  *
  * BOTH REFUSALS ARE NOW ALSO SPEND DECISIONS. The sweep flushes what this returns, so a
  * row it declines to emit is a session no distiller is spawned for. That is the correct direction —
- * you cannot honestly distill a transcript you cannot read, and an unknown offset would re-read the
+ * you cannot faithfully distill a transcript you cannot read, and an unknown offset would re-read the
  * whole arc — but it means the blind-spot ledger is now the ONLY place a permanently unflushable
  * session appears. Do not quiet it.
  *
@@ -372,7 +372,7 @@ export function residualBySession(nowMs, deps = {}) {
     measured++;
     const total = tLen(s.transcriptPath);
     if (total < offset) {
-      // A transcript is APPEND-ONLY: once the watermark (`offset`) advanced, an honest read cannot
+      // A transcript is APPEND-ONLY: once the watermark (`offset`) advanced, a correct read cannot
       // come back SHORTER. So `total < offset` — including the `total === 0` (gone/ENOENT) subcase and
       // the `0 < total < offset` (truncated/rotated/partial) one — means the file is unreadable, not
       // that nothing is owed. Route it to the blind-spot ledger; do NOT let residualFor clamp it to 0.
@@ -401,7 +401,7 @@ export function residualBySession(nowMs, deps = {}) {
    */
   if (capped) {
     /**
-     * THE UNREAD REMAINDER IS DELIBERATELY NOT BROKEN DOWN, and that is the honest shape.
+     * THE UNREAD REMAINDER IS DELIBERATELY NOT BROKEN DOWN, and that is the accurate shape.
      *
      * `phantoms` counts what this run actually classified — and once the cap binds we stop parsing,
      * so that number becomes an artifact of where we stopped rather than a fact about the

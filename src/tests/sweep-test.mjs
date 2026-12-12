@@ -190,7 +190,9 @@ console.log('\n=== orphanedPending: ONLY stale AND flushed sessions are handed t
 
   const pend = (n) => Array.from({ length: n }, (_, i) => ({ id: `c${i + 1}`, title: `t${i}`, body: 'b' }));
   const queues = {
-    [SID.orphan]: { state: 'ok', offset: 100, sweptAt: NOW - 30 * H, pending: pend(3) },
+    // An expired claim by 'holder' that had named c1: `heldIds` must reach the orphan entry, or every renewal
+    // by that holder would name nothing.
+    [SID.orphan]: { state: 'ok', offset: 100, sweptAt: NOW - 30 * H, pending: pend(3), handedTo: 'holder', handedAt: NOW - 30 * H, heldIds: new Set(['c1']) },
     [SID.live]: { state: 'ok', offset: 100, sweptAt: NOW - 30 * H, pending: pend(9) },
     [SID.unswept]: { state: 'ok', offset: 100, sweptAt: null, pending: pend(5) },
     [SID.empty]: { state: 'ok', offset: 100, sweptAt: NOW - 30 * H, pending: [] },
@@ -217,7 +219,39 @@ console.log('\n=== orphanedPending: ONLY stale AND flushed sessions are handed t
   // CANDIDATES, not about unread text — a fully-drained session can still owe disposition.
   eq('surfacing is driven by pending, not by residual', got.length, 1);
   eq('and it carries the candidates themselves', got[0].pending.length, 3);
+  eq('...and the ids its holder has been shown (what a renewal may name)', got[0].heldIds, ['c1']);
+  eq('...for that holder', got[0].handedTo, 'holder');
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('\n=== a candidate with no record (parked or quarantined write) is never offered ===');
+{
+  /**
+   * Settling is a records write. A candidate whose write was parked or quarantined has no record, so
+   * nobody can settle it; offering it kept a queue on offer to every session forever (measured: one
+   * queue offered on 36 distinct days, re-injected each time, with all 28 of its candidates in this
+   * state). Only what someone can settle is offered.
+   */
+  const ORPH = 'dddddddd-4444-0000-0000-000000000001';
+  const ALLGONE = 'dddddddd-4444-0000-0000-000000000002';
+  const c = (id) => ({ id, externalId: `x-${id}`, title: 't', body: 'b' });
+  const queues = {
+    [ORPH]: { state: 'ok', offset: 10, sweptAt: NOW - 30 * H, pending: [c('c1'), c('c2'), c('c3')] },
+    [ALLGONE]: { state: 'ok', offset: 10, sweptAt: NOW - 30 * H, pending: [c('c4'), c('c5')] },
+  };
+  const unrecordable = new Set(['x-c1', 'x-c4', 'x-c5']); // c2 owed: no record YET, so not offered either
+  const deps = {
+    staleMs: DAY,
+    listQueues: () => Object.keys(queues),
+    readQueue: (sid) => queues[sid],
+    readLastStopAt: () => NOW - 40 * H,
+    noRecord: () => ({ unrecordable, owed: new Set(['x-c2']) }),
+  };
+  const got = orphanedPending(NOW, deps);
+  const bySid = new Map(got.map((g) => [g.sid, g]));
+  check('a queue whose every candidate has no record is not offered at all', !bySid.has(ALLGONE), JSON.stringify([...bySid.keys()]));
+  eq('a mixed queue is offered with only the candidates that can be settled now (not parked, quarantined or owed)',
+    (bySid.get(ORPH)?.pending || []).map((p) => p.id), ['c3']);
 }
 
 console.log('\n=== ONE dead queue must reach ONE live agent, not every idle one ===');
@@ -308,6 +342,20 @@ console.log('\n=== planClaimRenewals: who gets stamped this turn (the two shippe
     sids(plan({ orphans: [q('BIG', 'me', T), q('MINE', 'me', T)], pick: q('BIG', 'me', T), delivered: true, sessionId: 'me' })),
     'BIG,MINE');
 
+  // Case 1c: each claim names the candidates it offers, the queue's settleable pending: the orphan cap
+  // counts a candidate's offer days from these, so a candidate offered later is not charged earlier days.
+  {
+    const withIds = (sid, ids, agoMs, heldIds = ids) => ({ ...q(sid, 'me', agoMs), pending: ids.map((externalId) => ({ externalId })), heldIds });
+    const p = plan({ orphans: [withIds('HELD', ['h1'], T)], pick: withIds('NEW', ['n1', 'n2'], T, []), delivered: true, sessionId: 'me' });
+    eq('a claim on delivery carries the picked queue\'s candidate ids', p.find((x) => x.sid === 'NEW')?.ids, ['n1', 'n2']);
+    eq('a renewal carries the held queue\'s candidate ids', p.find((x) => x.sid === 'HELD')?.ids, ['h1']);
+    // A candidate that landed after the holder's last render was never shown: a renewal does not name it.
+    const late = plan({ orphans: [withIds('HELD', ['h1', 'late'], T, ['h1', 'gone'])], pick: null, delivered: false, sessionId: 'me' });
+    eq('a renewal names only candidates already shown and still pending', late.find((x) => x.sid === 'HELD')?.ids, ['h1']);
+    const none = plan({ orphans: [withIds('HELD', ['late'], T, [])], pick: null, delivered: false, sessionId: 'me' });
+    eq('a renewal of a hold that was shown nothing still pending names nothing', none.find((x) => x.sid === 'HELD')?.ids, []);
+  }
+
   // Case 2: no identity ⇒ no claim at all. Under the shared fallback id every such session computed
   // "I already hold this" and renewed, so the claim never expired while any of them ran.
   eq('a session with no id claims NOTHING (never renews a shared fallback claim)',
@@ -372,7 +420,7 @@ console.log('\n=== DEGENERATE rows the fixtures were engineering away ===');
     r.flush[0].sid === tied[0].sid, `${r.flush[0].sid} vs ${tied[0].sid}`);
 }
 
-console.log('\n=== the orphan nudge block: capped, and honest about the cap ===');
+console.log('\n=== the orphan nudge block: capped, and explicit about the cap ===');
 {
   const { renderOrphanNudge, orphanSig } = await import(pathToFileURL(path.join(HOOKS, 'nudge.mjs')).href);
   const many = { sid: 'dddddddd-0000-0000-0000-000000000001', ageMs: 40 * H, pending: Array.from({ length: 20 }, (_, i) => ({ id: `c${i + 1}`, title: `title ${i}`, body: 'body', kind: 'gotcha', dest: 'doc' })) };
@@ -395,10 +443,12 @@ console.log('\n=== the orphan nudge block: capped, and honest about the cap ==='
     !/not your session'?s? work/i.test(text), text.slice(0, 300));
   check('it names the commons: no better-positioned reader exists',
     /NO SESSION BETTER POSITIONED/i.test(text) && /shared responsibility/i.test(text), text.slice(0, 400));
-  // ...and the freedom survives the pressure. An agent pushed into settling what it cannot verify
-  // produces a confident `ignored`, which is irreversible and destroys a true candidate silently.
-  check('it keeps leaving-it-pending an explicitly CORRECT outcome',
-    /DISCRETIONARY/.test(text) && /LEAVE IT PENDING/.test(text), text.slice(-400));
+  // ...and what it cannot verify it SETTLES, truthfully, rather than parks or dresses up as covered.
+  check('it names `ignored:could not be verified` for what the reader cannot verify',
+    /Settle it `ignored:could not be verified`/.test(text) && /"c4=ignored:could not be verified"/.test(text), text.slice(-900));
+  check('it no longer tells the reader to leave a candidate pending', !/LEAVE IT PENDING|park what you cannot/i.test(text), text.slice(-600));
+  check('it states the day cap that ends an unsettled candidate (ORPHAN_CAP_DAYS, default 7)',
+    /A candidate still pending once it has been offered on 7 separate days is auto-ignored without review/.test(text), text.slice(-900));
   /**
    * THE BLOCK MUST NOT PROMISE A RETURN IT CANNOT DELIVER — such a promise is FALSE IN BOTH
    * DIRECTIONS. `orphanSig` keys on the pending SET (nudge.mjs), recall commits it
@@ -409,11 +459,18 @@ console.log('\n=== the orphan nudge block: capped, and honest about the cap ==='
    */
   check('it does NOT promise the queue will come back on its own',
     !/will be offered again/i.test(text), text.slice(-600));
-  check('...it says pending means PARKED, not passed on',
-    /PARKED, NOT PASSED ON/i.test(text), text.slice(-600));
+  {
+    // With the backstop off the day-cap sentence would be false, so it is not printed.
+    const off = renderOrphanNudge(many, '40', { capOn: false }).join('\n');
+    check('backstop off: the orphan block makes no auto-ignore promise', !/auto-ignored/.test(off), off.slice(-700));
+    check('...and keeps the rest of its closing clause',
+      /claim keeps renewing\. A wrong `ignored` can be undone with `--reopen`\. One check/.test(off), off.slice(-700));
+  }
+  check('...it says leaving it unsettled does not pass it on',
+    /Leaving it unsettled does not pass it on/.test(text), text.slice(-900));
   // And it must not overstate the machine check the reader is about to lean on: `covered:` proves
   // the file EXISTS, never that it covers the candidate. Pressure without this is pressure toward a
-  // cheap irreversible dismissal that passes every automated gate.
+  // cheap dismissal, never re-offered, that passes every automated gate.
   check('it admits `covered:` verifies existence, not coverage',
     /EXISTENCE ONLY/i.test(text), text.slice(-600));
   check('the truncation is STATED, not silent', /and 14 more not shown/.test(text), text);
@@ -462,7 +519,7 @@ console.log('\n=== runSweep — THE FUNCTION THAT SPENDS MONEY (was untested; 3 
     eq('exactly one markSwept', calls.markSwept.length, MAX_FLUSH_PER_SWEEP);
     eq('the rest are deferred', r.deferred, 5 - MAX_FLUSH_PER_SWEEP);
     eq('the biggest residual is the one flushed', calls.markSwept[0].res, 50_000);
-    // The worker gets the OFFSET, never the total — the honest-watermark contract.
+    // The worker gets the OFFSET, never the total — the accurate-watermark contract.
     // And `--recovered`: the sweep is the ONLY caller that knows this session ended without
     // settling, so it is the only place `origin: 'recovered'` can be decided. Nothing passed it
     // before, and the schema's second enum value was consequently never written by anything.

@@ -14,7 +14,7 @@
  * race). A duplicate worker costs SPEND, not candidates. The lock is a cost guard; it is not
  * load-bearing for correctness, and this file should not be read as though it were.
  *
- * THE `owned` SPLIT — hygiene, and honest about it. `claimed` answered both "may I spawn?" and "do
+ * THE `owned` SPLIT — hygiene, and explicit about it. `claimed` answered both "may I spawn?" and "do
  * I hold the lock?"; on a non-EEXIST claim failure it was set true (a deliberate fail-open) and
  * that same true authorized `unlinkSync`, releasing a lock this process never took. This is
  * justified as a live Windows hazard, but **that has never actually been measured, and this file

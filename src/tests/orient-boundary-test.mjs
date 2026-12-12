@@ -22,7 +22,7 @@
  * orientation delivered is a false receipt about the most expensive thing this hook does.
  *
  * WHY A STUB API AND NOT A FIXTURE. The failure needs enumeration to fail while search succeeds,
- * which is a split no fixture can express honestly — feeding `recall.mjs` a pre-baked orientLines=[]
+ * which is a split no fixture can express faithfully — feeding `recall.mjs` a pre-baked orientLines=[]
  * would validate an assumption about the split, not the contract (a real-graph validation, not a paraphrase). So this stands up a real HTTP server, points
  * the real `recall.mjs` at it with `VECTROS_API_BASE_URL`, and lets the unmodified hook run its own
  * fetch path in its own process. The stub is the API; the code under test is untouched.
@@ -123,7 +123,7 @@ const runRecall = (base) => new Promise((resolve) => {
     // only thing the orient block still injects is the resumed thread — 'This thread's earlier
     // working memory'. That is the marker that observes an injected orient block; `injectedPin`
     // separately proves the pinned set is ABSENT from the injection (the efficiency win) — the same
-    // measurement-honesty rule as elsewhere.
+    // measurement-accuracy rule as elsewhere.
     resolve({
       ctx, state,
       injectedThread: ctx.includes("This thread's earlier working memory"),
@@ -242,7 +242,7 @@ eq('an EMPTY tier consumes the boundary — the orient ran, and owed nothing',
 // 2c. THE NEW USER, EXACTLY — empty tier AND an empty store. ANOTHER instance of the same bug.
 //
 // 2b stubs a search HIT so the nothing-to-inject path is not taken, and says so in its own
-// precondition. That precondition is honest, and what it honestly documents is the avoidance:
+// precondition. That precondition is accurate, and what it accurately documents is the avoidance:
 // every case above walks the delivery path. A brand-new user has BOTH an empty pinned tier and an
 // empty store, so nothing is injected at all — and a guard on that path that returned before the
 // flag was decided would leave the flag latched for the life of the session, though the orient
@@ -358,7 +358,7 @@ check('the degradation is logged, saying what a retry would (not) do',
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 2f. RESUME, PINNED down -> the core failed -> the boundary IS still owed. The discriminating
-//     partner to 2e: same resume path, same guard, opposite tier down, opposite verdict. Without
+//     counterpart to 2e: same resume path, same guard, opposite tier down, opposite verdict. Without
 //     this, 2e alone would also pass a build that simply never re-owed anything.
 // ─────────────────────────────────────────────────────────────────────────────
 console.log('\n=== 2f. RESUME: thread ok, PINNED lookup 500 -> the core failed -> still owed ===');
@@ -373,7 +373,7 @@ r = await withStub(
   runRecall,
 );
 check('no crash', !r.crash, r.crash);
-check('precondition: the THREAD lookup was actually attempted (2f is the resume partner of 2e)',
+check('precondition: the THREAD lookup was actually attempted (2f is the resume counterpart of 2e)',
   sawThread, 'no threadId lookup was made: isResume was false, so this proves nothing about resume');
 eq('a failed CORE still owes the orientation — a retry can fix this one', r.state.orientPending, true);
 

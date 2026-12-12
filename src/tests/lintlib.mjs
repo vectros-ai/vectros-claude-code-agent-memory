@@ -1,6 +1,6 @@
 /**
  * Shared static-scan primitives for the hook lints. No dependencies — these files run as bare
- * .mjs from ~/.claude, so a real parser is not available and this is the honest substitute.
+ * .mjs from ~/.claude, so a real parser is not available and this is the practical substitute.
  *
  * Three customers so far: `receipt-lint-test.mjs` (the receipt rule clause 2), `undeclared-const-test.mjs`
  * (the strict-mode ReferenceError census) and `paths-test.mjs` (the hardcoded-root census). It

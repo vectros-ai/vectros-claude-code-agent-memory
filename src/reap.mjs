@@ -59,7 +59,7 @@ import path from 'node:path';
 import { inMemoryHome, queueDir, reapOffFile, slug, spoolDir, stateDir } from './paths.mjs';
 import { readJsonSafe } from './atomic.mjs';
 import { read as readQueue } from './queue.mjs';
-import { read as readSpool } from './spool.mjs';
+import { read as readSpool, noRecordFrom } from './spool.mjs';
 import {
   HANDED_TTL_MS, REAP_DEBOUNCE_MS, REAP_MAX_DELETES_PER_RUN,
   REAP_PHANTOM_AFTER_MS, REAP_QUEUE_AFTER_MS, REAP_STATE_AFTER_MS,
@@ -83,7 +83,7 @@ export const REAP_MARKER = () => inMemoryHome('last-reaped');
  *
  * ORDER IS SIGNIFICANT and the refusals come FIRST. A file that is both ancient and pending must be
  * KEPT, so age can never be evaluated before the guards — the same "check the expensive invariant
- * before the cheap one" rule that keeps `markSwept` honest.
+ * before the cheap one" rule that keeps `markSwept` accurate.
  */
 export function classifyState(f, now, opts = {}) {
   const phantomAfter = opts.phantomAfterMs ?? REAP_PHANTOM_AFTER_MS;
@@ -252,7 +252,7 @@ function stopClock(raw) {
  * Plan a reap over a listing. PURE — no IO, deletes nothing, and that is what makes the predicates
  * above testable without a mistake costing real files.
  *
- * THE CAP IS APPLIED HERE, not in the applier, so a plan is a complete and honest statement of what
+ * THE CAP IS APPLIED HERE, not in the applier, so a plan is a complete and accurate statement of what
  * a run would do: everything past `maxDeletes` is reported as DEFERRED rather than silently
  * dropped. A truncation nobody can see reads as "that was all of it".
  */
@@ -347,6 +347,14 @@ export function classifySpool(s, now, opts = {}) {
   // deleter must never resolve an unknown in favour of deleting.
   if (s.state !== 'ok') return keep(`spool read returned '${s.state}' — what it owes is unknown, so it stays`);
   if (s.owed.length) return keep(`${s.owed.length} unsynced proposal(s) — never eligible at any age`);
+  /**
+   * A SPOOL THAT IS THE ONLY RECORD OF "NO RECORD" STAYS WITH ITS QUEUE. When the session's queue still
+   * holds pending candidates that this spool marks parked or quarantined, the spool is what keeps them
+   * off the orphan nudge and out of the orphan cap (spool.mjs `noRecordIds`). Pruned, they would read
+   * as pending again and be offered forever. The queue is kept while it has pending candidates, so
+   * this ties the spool's life to the queue's rather than making it immortal on its own.
+   */
+  if (s.heldByQueue) return keep(`its queue still has ${s.heldByQueue} pending candidate(s) this spool marks as having no record`);
   const age = now - s.mtimeMs;
   return age >= after
     ? prune(`fully synced or parked; mtime ${days(age)}d ago (>= ${days(after)}d)`)
@@ -411,7 +419,13 @@ export function collect({ stateD = stateDir(), queueD = queueDir(), spoolD = spo
     const st = safeStat(path.join(spoolD, f));
     if (!st) continue;
     const s = readSpool(sid, spoolD);
-    spools.push({ sid, size: st.size, mtimeMs: st.mtimeMs, state: s.state, owed: s.owed, parked: s.parked });
+    const { unrecordable } = noRecordFrom(s);
+    const q = byId.get(sid) || null; // both listings are keyed by the same on-disk filename
+    // An unreadable queue's pending set is unknown: keep the spool, the same refusal as everywhere here.
+    const heldByQueue = !q ? 0
+      : q.state !== 'ok' ? (unrecordable.size || 0)
+        : q.pending.filter((c) => c.externalId && unrecordable.has(c.externalId)).length;
+    spools.push({ sid, size: st.size, mtimeMs: st.mtimeMs, state: s.state, owed: s.owed, parked: s.parked, heldByQueue });
   }
   return { states, queues, spools };
 }

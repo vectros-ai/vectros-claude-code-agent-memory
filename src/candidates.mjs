@@ -35,8 +35,8 @@
 import fs from 'node:fs';
 import { cred } from './creds.mjs';
 import { hlog } from './hooklog.mjs';
-import { candidateSchemaGapFile, verdictMutationsOffFile } from './paths.mjs';
-import { CANDIDATE_TIMEOUT_MS, CANDIDATE_PAGE_LIMIT, CANDIDATE_MAX_PAGES, CANDIDATE_SCHEMA_RECHECK_MS } from './config.mjs';
+import { candidateSchemaGapFile, overLimitBaseFile, verdictMutationsOffFile } from './paths.mjs';
+import { CANDIDATE_TIMEOUT_MS, CANDIDATE_PAGE_LIMIT, CANDIDATE_MAX_PAGES, CANDIDATE_SCHEMA_RECHECK_MS, SPOOL_OVER_LIMIT_RECHECK_MS } from './config.mjs';
 // Imported from queue.mjs (and re-exported) rather than re-declared here: a second, independent
 // `new Set(['stored','documented','ignored'])` would let a disposition value added to one without
 // the other silently diverge `dispose.mjs`'s CLI validation (via queue.mjs's set) from
@@ -65,9 +65,11 @@ export const TYPE = 'candidate';
  * anyone knowing there is a file to delete — so the marker expires and the next call after the TTL
  * simply tries again. Deleting it forces an immediate retry, which is the manual override.
  */
-function schemaGapActive(now = Date.now()) {
+function schemaGapActive(now = Date.now()) { return latchFresh(gapFile(), CANDIDATE_SCHEMA_RECHECK_MS, now); }
+
+function latchFresh(file, ttl, now) {
   try {
-    const age = now - fs.statSync(gapFile()).mtimeMs;
+    const age = now - fs.statSync(file).mtimeMs;
     /**
      * A NEGATIVE age counts as ACTIVE, and that is not defensive padding.
      *
@@ -87,7 +89,7 @@ function schemaGapActive(now = Date.now()) {
      * its own regardless. Same family of bug as a fake clock racing a real mtime elsewhere in a
      * test harness — comparing a monotonic assumption against a wall-clock timestamp that isn't.
      */
-    return age < CANDIDATE_SCHEMA_RECHECK_MS;
+    return age < ttl;
   } catch { /* silence-ok: no marker (ENOENT) is the normal case and means "go ahead". A stat that fails for any other reason must ALSO mean go ahead — failing closed here would disable the corpus on a transient FS error, which is the strictly worse direction. */ return false; }
 }
 
@@ -99,6 +101,42 @@ function schemaGapActive(now = Date.now()) {
  * retry budget parks proposals for a reason that has nothing to do with them. → spool.mjs § flush.
  */
 export const paused = () => schemaGapActive();
+
+/**
+ * "Has the store recently answered 402 for this context?" The SPOOL's second latch, same design as the
+ * schema gap: a file whose mtime is the payload, a TTL, and self-healing.
+ *
+ * WHY THE SPOOL NEEDS IT. A 402 is not charged against an entry (see `'over-limit'` below), so on its
+ * own it would be retried on every Stop. Every spooled write runs the redaction classifier, a paid and
+ * SAMPLED model call, before its request is built. An account that stays at its limit for weeks would
+ * then pay a classifier call and a refused write per drained session on every Stop, and re-draw the
+ * same entry's verdict each time, where one non-clean draw quarantines it for good. With the latch it
+ * is one attempt per TTL.
+ *
+ * ONLY THE SPOOL SETS IT AND ONLY THE SPOOL HONOURS IT. Every capture write goes through the spool, so
+ * capture is paused too. The calls outside the spool (dispose, `report.mjs --compare`, the orphan-cap
+ * worker's lookups and settles) are neither paused nor able to pause it: a 402 on a lookup says the
+ * account is at a limit, but letting a person's `--compare` push the next write out by another hour
+ * would be the wrong trade.
+ */
+export const overLimited = (now = Date.now()) => latchFresh(overLimitFile(), SPOOL_OVER_LIMIT_RECHECK_MS, now);
+
+/** Called by the spool when a flush halts on a 402. Returns whether the marker was written. */
+export function markOverLimit(sessionId) {
+  try {
+    fs.writeFileSync(overLimitFile(), `${new Date().toISOString()} 402\n`);
+    hlog('spool', `the account is at a usage or credit limit (402): spooled writes are paused for `
+      + `${Math.round(SPOOL_OVER_LIMIT_RECHECK_MS / 60_000)}min and stay owed (delete ${overLimitFile()} to retry now)`, sessionId);
+    return true;
+  } catch (e) {
+    // Not silent: without the marker the pause does not happen, and every Stop goes back to paying a
+    // classifier call and a refused write per drained session. Failing open is still the right
+    // direction, because nothing is lost, only paid for again.
+    hlog('spool', `402 seen but the pause marker could not be written (${e?.code || e?.message || e}): `
+      + 'spooled writes will be retried on every Stop until the limit lifts', sessionId);
+    return false;
+  }
+}
 
 function markSchemaGap(detail) {
   try {
@@ -114,13 +152,19 @@ function markSchemaGap(detail) {
  * verifying a deploy involves — and one environment's gap silently disables the corpus for the
  * other for up to an hour, in a subsystem whose whole failure mode is being quiet.
  */
-export const gapFile = () => {
-  const base = candidateSchemaGapFile();
+export const gapFile = () => keyedByBase(candidateSchemaGapFile());
+/**
+ * The over-limit marker is keyed the same way, by API base URL, so a limit on one deployment (staging)
+ * does not pause writes to another (production). It is NOT keyed by credential: two keys against the same
+ * base URL share it, and one account's 402 pauses the other's spooled writes for up to the TTL.
+ */
+export const overLimitFile = () => keyedByBase(overLimitBaseFile());
+function keyedByBase(base) {
   // A short stable digest of the base URL, not the URL itself: it becomes a filename.
   let h = 0x811c9dc5;
   for (let i = 0; i < BASE.length; i++) { h ^= BASE.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return `${base}.${h.toString(16).padStart(8, '0')}`;
-};
+}
 
 /** Does this look like "the type is not provisioned here", as opposed to a real failure? */
 function isMissingSchema(status, bodyText) {
@@ -144,7 +188,7 @@ function isMissingSchema(status, bodyText) {
  * "this proposal is malformed" from "the store is unreachable". Flattening both to `null` is what
  * made a three-minute outage park a whole spool.
  *
- *   'rejected'      — the STORE refused THIS entry (validation, 4xx that is not auth or 429). Charge
+ *   'rejected'      — the STORE refused THIS entry (validation; a 4xx that is not one of the reasons below). Charge
  *                     it: the same bytes will be refused forever, which is exactly what a budget is
  *                     for.
  *   'auth'          — 401/403. A property of the CREDENTIAL, not the entry.
@@ -153,6 +197,12 @@ function isMissingSchema(status, bodyText) {
  *                     (SPOOL_FLUSH_MAX_PER_RUN x SPOOL_DRAIN_MAX_SESSIONS, up to dozens of calls in
  *                     quick succession) permanently PARK real candidates after SPOOL_MAX_ATTEMPTS,
  *                     for a reason no proposal caused and no retry-of-the-same-bytes could fix.
+ *   'over-limit'    — 402. A property of the ACCOUNT, not the entry: a credit or usage limit on the
+ *                     account, or on this principal, refuses every call identically until the limit is
+ *                     raised or the period resets, and the same bytes succeed then. Falling through to
+ *                     `rejected` here parked real candidates after SPOOL_MAX_ATTEMPTS for a reason none of
+ *                     them caused. When it halts a flush, the spool sets the over-limit latch (see
+ *                     `overLimited`), so it stops paying a classifier call per attempt while the limit lasts.
  *   'conflict'      — 409 with errorCode VERSION_CONFLICT. Another write to the same record committed while
  *                     this one was being applied; nothing was written, and the same bytes succeed on the
  *                     next attempt. A property of the MOMENT, not the entry, so it is not charged and does
@@ -244,17 +294,19 @@ async function call(path, body, { fetchImpl = fetch, what = 'call', method = 'PO
       } catch { /* silence-ok: not every error body is the JSON contract (a WAF block is HTML) */ }
       const cfId = typeof res.headers?.get === 'function' ? (res.headers.get('x-amz-cf-id') || '(none)') : '(none)';
       /**
-       * THE CLASSIFICATION, and the 401/403/429 splits are the ones that were missing.
+       * THE CLASSIFICATION, and the 401/403, 402 and 429 splits are the ones that were missing.
        *
        * A 4xx normally means the STORE looked at this body and refused it — the same bytes fail
        * forever, so the retry budget is exactly right. But 401/403 describe the CREDENTIAL (a
-       * rotated or revoked key refuses every entry identically) and 429 describes the WINDOW (the
-       * same bytes succeed once the limit resets) — neither is a property of this entry's bytes,
-       * so charging either parks the whole corpus for a reason no proposal caused and no retry of
+       * rotated or revoked key refuses every entry identically), 402 describes the ACCOUNT (a credit or
+       * usage limit refuses every call until it is raised) and 429 describes the WINDOW (the
+       * same bytes succeed once the limit resets) — none is a property of this entry's bytes,
+       * so charging any of them parks the whole corpus for a reason no proposal caused and no retry of
        * the same body could fix.
        */
       const reason = res.status === 401 || res.status === 403 ? 'auth'
         : res.status === 429 ? 'rate-limited'
+        : res.status === 402 ? 'over-limit'
         : res.status === 409 && errorCode === 'VERSION_CONFLICT' ? 'conflict'
         : (res.status >= 400 && res.status < 500) ? 'rejected'
         : 'unreachable';

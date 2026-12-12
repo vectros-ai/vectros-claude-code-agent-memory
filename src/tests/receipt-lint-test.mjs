@@ -240,7 +240,7 @@ let total = 0;
  * way: `ARROW_SILENT` has no comment, `ARROW_LOGS` has no nested catch. Neither is a handler whose
  * receipt is guarded by a `silence-ok:` catch — which is every real one.
  *
- * Masking is the honest primitive: a `silence-ok:` declares silence for ITS OWN catch, and says
+ * Masking is the right primitive: a `silence-ok:` declares silence for ITS OWN catch, and says
  * nothing about the block that encloses it.
  */
 function ownBody(src, blk, all) {
@@ -348,7 +348,7 @@ check('RED-proof: a silent `catch { return {}; }` is CAUGHT',
  * surface in the system. The lint reported 0 violations and was correct about everything it looked
  * at. `check('the scanner actually found catch blocks', total > 40)` cannot see this: it guards
  * against scanning NOTHING, not against silently skipping ONE SHAPE. A corpus you filter without
- * saying so is the same coverage-honesty discipline, and a fixture set that only covers the working path violates it too.
+ * saying so is the same coverage-accuracy discipline, and a fixture set that only covers the working path violates it too.
  *
  * So the fixtures now span BOTH shapes. If the arrow arm is ever removed, these fail.
  */

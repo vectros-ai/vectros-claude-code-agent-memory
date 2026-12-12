@@ -91,7 +91,7 @@ check('RED-proof: a protocol STRING literal is NOT caught (BEGIN/END markers are
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 2. NOTHING LEFT DANGLING. A SPEC key nothing reads is a knob that turns nothing — a worse
-//    failure than a literal, because a literal is at least honest about being unreachable.
+//    failure than a literal, because a literal is at least explicit about being unreachable.
 // ─────────────────────────────────────────────────────────────────────────────
 console.log('\n=== 2. every SPEC key is actually consumed by a module ===');
 const consumers = RUNTIME.filter((f) => f !== 'config.mjs').map((f) => [f, blank(src(f))]);
@@ -233,7 +233,7 @@ const mod = await import('../config.mjs');
 const unexported = Object.keys(SPEC).filter((k) => mod[k] === undefined && !(k in NOT_NAMED_EXPORTS));
 for (const u of unexported) console.log(`  NOT EXPORTED  ${u} — settable but unreadable by any consumer`);
 eq('every SPEC key is reachable as a named export, or exempt with a stated reason', unexported.length, 0);
-// The exemptions must stay HONEST: an exempt key that later gains a named export is a contradiction
+// The exemptions must stay ACCURATE: an exempt key that later gains a named export is a contradiction
 // with the bootstrap census, and should be caught here rather than by whichever breaks first.
 const staleExempt = Object.keys(NOT_NAMED_EXPORTS).filter((k) => mod[k] !== undefined);
 for (const s of staleExempt) console.log(`  STALE EXEMPTION  ${s} — now IS exported; drop it from the list`);

@@ -82,7 +82,7 @@ console.log('\n=== 5. a target that predates dual-write has no id to cite ===');
   /**
    * Every legacy candidate (written before externalIds were minted) has no `externalId`, so a
    * correction to one cannot point at a row that was never written. OMITTING the key is the
-   * honest answer; the alternatives are worse in both directions — a `null` would overwrite a good
+   * accurate answer; the alternatives are worse in both directions — a `null` would overwrite a good
    * value on an upsert retry, and carrying the ordinal (`"c1"`) would write a dangling reference
    * that LOOKS resolvable and resolves to nothing.
    */

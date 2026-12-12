@@ -344,8 +344,9 @@ function seedLeftovers(w) {
     JSON.stringify({ transcriptPath: mkTranscript(8000), lastStopAt: Date.now() - 3 * DAY }));
   // (c) a queue offered on 8 distinct days with a candidate nobody settled — the orphan cap settles it.
   seeded.orphan = randomUUID();
-  const lines = [{ op: 'propose', externalId: randomUUID(), title: 't', body: 'b', kind: 'observation', dest: 'memory', at: '2026-08-01T00:00:00.000Z' }];
-  for (let d = 1; d <= 8; d++) lines.push({ at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone' });
+  const orphanId = randomUUID();
+  const lines = [{ op: 'propose', externalId: orphanId, title: 't', body: 'b', kind: 'observation', dest: 'memory', at: '2026-08-01T00:00:00.000Z' }];
+  for (let d = 1; d <= 8; d++) lines.push({ at: `2026-08-0${d}T10:00:00.000Z`, op: 'handed', toSid: 'someone', ids: [orphanId] });
   fs.writeFileSync(path.join(w.root, 'queue', `${seeded.orphan}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   return seeded;
 }

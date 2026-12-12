@@ -295,7 +295,7 @@ async function main() {
     // The ENUMERATION rides here too, rather than in the SessionStart hook.
     // Claude Desktop starts a session PROCESS about once a minute that never receives a prompt;
     // enumerating at process start spent ~1400 REST calls/day orienting sessions that did nothing.
-    // The first prompt is the first work, so it is the honest place to pay. See orient.mjs.
+    // The first prompt is the first work, so it is the right place to pay. See orient.mjs.
     //
     // What the enumeration INJECTS is now only the resumed thread's episodic memory. The pinned set
     // is materialized into the harness-auto-loaded MEMORY.md by project.mjs, so re-injecting it here
@@ -513,7 +513,7 @@ async function main() {
   //
   // Priority is deliberate: the orient enumeration (now the resumed-thread episodic block only —
   // pinned lives in MEMORY.md) goes in first, then recall hits. Hits are ranked, so dropping from
-  // the tail drops the weakest — a real cost, but the honest one, and it is now LOGGED not silent.
+  // the tail drops the weakest — a real cost, but the right one, and it is now LOGGED not silent.
   /**
    * FIT the orient block too — it was subtracted from the budget but never capped.
    *
@@ -539,7 +539,7 @@ async function main() {
   //
   // All-or-nothing because it is one actionable unit: a list truncated mid-way would invite the
   // agent to settle the candidates it can see and leave the rest looking handled. Hits are ranked,
-  // so dropping their tail drops the weakest and is the honest cost; a half-list is not.
+  // so dropping their tail drops the weakest and is the right cost; a half-list is not.
   //
   // Above hits because it is rare (only on a changed set) and it is the only thing here the agent
   // must ACT on — hits are context, this is work. It is still below the pinned set, which is the
@@ -629,7 +629,7 @@ async function main() {
    *     the session it is "matching this session's kickoff". The cause is the `[]`-conflation —
    *     "produced nothing because it FAILED" read as "produced nothing because it's EMPTY" — so it
    *     is fixed at the SOURCE (enumerate.mjs returns null vs [], per project.mjs's contract)
-   *     rather than here, because a gate can only be as honest as the value it reads.
+   *     rather than here, because a gate can only be as accurate as the value it reads.
    *
    * RE-OWE ONLY WHAT A RETRY COULD PLAUSIBLY FIX: "still owed" is a retry claim, so gate it on
    * retryability, or bound it. Of three conditions a retry helps with ONE:
@@ -714,8 +714,8 @@ async function main() {
     nowMs: Date.now(),
     renewEveryMs: HANDED_TTL_MS / 4,
   });
-  for (const { sid, why } of toStamp) {
-    if (!markHanded(sid, sessionId)) {
+  for (const { sid, why, ids } of toStamp) {
+    if (!markHanded(sid, sessionId, ids)) {
       hlog('recall', `orphan claim NOT ${why === 'renewed' ? 'renewed' : 'recorded'} for ${String(sid).slice(0, SID_DISPLAY_LEN)} (queue append failed) — another session may be offered the same queue; settle or ignore promptly`, sessionId);
     }
   }

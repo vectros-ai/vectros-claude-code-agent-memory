@@ -87,11 +87,14 @@ function recordRef(externalId) {
   return rec ? rec.payload.ref : undefined;
 }
 
-/** Offer a session on `days` distinct calendar days — the file-side signal `classifyOrphanQueue`
- * breaches on, independent of how many/which candidates are seeded. */
+/** Offer a session on `days` distinct calendar days, naming every candidate proposed so far, as a
+ * real claim does: the orphan cap counts each candidate's own offer days. */
 function offerOn(sid, days) {
+  const f = path.join(queueDir(), `${sid}.jsonl`);
+  const ids = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    .filter((e) => e.op === 'propose' && e.externalId).map((e) => e.externalId);
   for (const d of days) {
-    fs.appendFileSync(path.join(queueDir(), `${sid}.jsonl`), JSON.stringify({ at: `${d}T12:00:00.000Z`, op: 'handed', toSid: randomUUID() }) + '\n');
+    fs.appendFileSync(f, JSON.stringify({ at: `${d}T12:00:00.000Z`, op: 'handed', toSid: randomUUID(), ids }) + '\n');
   }
 }
 
@@ -187,6 +190,32 @@ console.log('\n=== 2. ...and the FILE side agrees (dispose.mjs\'s own backup sha
   check('a real dispose event was appended, disposition ignored', disposeEv && disposeEv.disposition === 'ignored', JSON.stringify(disposeEv));
 }
 
+console.log('\n=== 2b. the reason states each candidate\'s OWN offer days, not its queue\'s ===');
+{
+  // c1 was offered 14 days; c2 landed late and was offered on the last 7 only. Both breach; each reason
+  // must give that candidate's own count, so c2 does not read "offered on 14 distinct days".
+  const S = randomUUID();
+  const ids = [];
+  for (const t of ['c1', 'c2']) {
+    const externalId = `${S}:${t}`;
+    server.seed('candidate', { title: t, body: 'b', kind: 'observation', dest: 'memory', sessionId: S, disposition: 'pending', proposedAt: '2026-01-01', externalId });
+    append(S, { op: 'propose', externalId, title: t, body: 'b', kind: 'observation', dest: 'memory' });
+    ids.push(externalId);
+  }
+  const f = path.join(queueDir(), `${S}.jsonl`);
+  const hand = (d, offered) => fs.appendFileSync(f, JSON.stringify({ at: `${d}T12:00:00.000Z`, op: 'handed', toSid: 'h', ids: offered }) + '\n');
+  for (const d of SEVEN_DAYS) hand(d, [ids[0]]);
+  for (const d of ['2026-08-08', '2026-08-09', '2026-08-10', '2026-08-11', '2026-08-12', '2026-08-13', '2026-08-14']) hand(d, ids);
+  resetDebounceMarker();
+  const r = await run();
+  check('worker exits 0', r.status === 0, r.stdout + r.stderr);
+  const resolvedOf = (x) => [...server.store.values()].find((rec) => rec.typeName === 'candidate' && rec.externalId === x)?.payload.resolved;
+  check('c1\'s reason: offered on 14 distinct days', /^offered on 14 distinct days \(>= 7\)/.test(String(resolvedOf(ids[0]))), resolvedOf(ids[0]));
+  check('c2\'s reason: offered on 7 distinct days, its own count', /^offered on 7 distinct days \(>= 7\)/.test(String(resolvedOf(ids[1]))), resolvedOf(ids[1]));
+  const fileReasons = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.op === 'dispose').map((e) => e.resolved);
+  check('the file backup gives the same per-candidate counts', fileReasons.some((x) => /^offered on 14 /.test(x)) && fileReasons.some((x) => /^offered on 7 /.test(x)), JSON.stringify(fileReasons));
+}
+
 console.log('\n=== 3. a queue below the day cap is left untouched ===');
 const SID2 = randomUUID();
 const X2 = seedBreaching(SID2, 'only offered twice, well under the cap', TWO_DAYS);
@@ -280,6 +309,9 @@ const X7 = seedBreaching(SID7, 'would settle, but records is unreachable this ru
   const r = await run({ env: { ...ENV, VECTROS_API_BASE_URL: 'http://127.0.0.1:1' } });
   check('worker exits 0 (unreachable is reported, not fatal)', r.status === 0, r.stdout + r.stderr);
   eq('X7 is untouched — nothing lost, retried next debounced run', recordDisposition(X7), 'pending');
+  // Other breaching queues from earlier sections are still in this corpus: a down store is read ONCE.
+  check('it stops at the first unreachable read instead of failing once per queue',
+    /\b1 queue\(s\) read \(stopped at the first unreachable read\)/.test(r.log), r.log);
   const q = readQueue(SID7);
   eq('the file is untouched too', q.pending.length, 1);
 }
@@ -327,6 +359,31 @@ const X8 = seedBreaching(SID8, 'two workers race to settle this — only one may
   eq('the file agrees: zero pending for THIS candidate', q.pending.some((c) => c.externalId === X8), false);
   const lines = fs.readFileSync(path.join(queueDir(), `${SID8}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   eq('exactly one dispose event landed for this candidate, not two', lines.filter((l) => l.op === 'dispose' && l.ref?.startsWith('auto:orphan-cap')).length, 1);
+}
+
+console.log('\n=== 11. THE CAP COUNTS WRITES: candidates with no record ahead of settleable ones do not starve them ===');
+const SID11 = randomUUID();
+{
+  /**
+   * A candidate with no record and no spool entry (collect cannot see that it has no record) writes
+   * nothing. Counted against the per-run cap, a run full of them settled nothing, and so did the next
+   * one, because the order never changes. The cap counts writes: the settleable ones get settled, and
+   * the cap still bounds how many.
+   */
+  const MAX = 3;
+  for (let i = 0; i < MAX + 2; i++) seedRecordless(SID11, `recordless ${i}`, []);
+  const real = seedBreachingMulti(SID11, MAX + 1, SEVEN_DAYS);
+  resetDebounceMarker();
+  const r = await run({ env: { ...ENV, VECTROS_MEM_ORPHAN_CAP_MAX_PER_RUN: String(MAX) } });
+  check('worker exits 0', r.status === 0, r.stdout + r.stderr);
+  const settled = real.filter((x) => recordDisposition(x) === 'ignored');
+  eq(`exactly ${MAX} of the ${MAX + 1} settleable candidates are settled (the cap bounds writes)`, settled.length, MAX);
+  // Not an exact count: earlier sections leave their own pending fixtures in this shared corpus.
+  check('the log reports what the cap left for the next run as deferred', /\b[1-9]\d* deferred past the per-run cap/.test(r.log), r.log);
+  resetDebounceMarker();
+  const r2 = await run({ env: { ...ENV, VECTROS_MEM_ORPHAN_CAP_MAX_PER_RUN: String(MAX) } });
+  check('second run exits 0', r2.status === 0, r2.stdout + r2.stderr);
+  eq('the next run settles the last one', real.filter((x) => recordDisposition(x) === 'ignored').length, MAX + 1);
 }
 
 await server.close();

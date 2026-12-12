@@ -19,8 +19,16 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NUDGE_THRESHOLD, NUDGE_MAX, NUDGE_ORPHAN_MAX, NUDGE_BODY_MAX_CHARS,
-  NUDGE_TITLE_MAX_CHARS, NUDGE_FIELD_MAX_CHARS } from './config.mjs';
+  NUDGE_TITLE_MAX_CHARS, NUDGE_FIELD_MAX_CHARS, ORPHAN_CAP_DAYS } from './config.mjs';
 import { SID_DISPLAY_LEN } from './paths.mjs';
+import { orphanCapDisabled } from './orphan-cap.mjs';
+
+/**
+ * The day-cap sentence is true only while the orphan-cap backstop is on (it can be turned off, see
+ * orphan-cap.mjs `orphanCapDisabled`). With it off, both blocks print without that sentence rather
+ * than promise an auto-ignore that will not happen. `capOn` is a parameter so a test can render both.
+ */
+const capIsOn = () => !orphanCapDisabled();
 
 /**
  * RE-EXPORTED under the name this module has always published. The VALUE moved to the
@@ -111,7 +119,7 @@ export const pendingSig = (pending) => pending.map((c) => c.ordinal ?? c.id).sor
  * it exists to remove.
  * The rules are short because the dangerous ones are few.
  */
-export function renderNudge(pending, sessionId) {
+export function renderNudge(pending, sessionId, { capOn = capIsOn() } = {}) {
   if (pending.length < NUDGE_THRESHOLD) return [];
   const shown = pending.slice(0, NUDGE_MAX);
   const rest = pending.length - shown.length;
@@ -183,14 +191,19 @@ export function renderNudge(pending, sessionId) {
     'THE DISPOSITIONS ARE NOT SYMMETRIC — hold `ignored` to a HIGHER bar than `stored`, not a lower one:',
     '  • `stored`  — REVERSIBLE (delete the record) and MACHINE-VERIFIED (read back from the store; a bogus ' +
       'or unrelated id is refused). A mistake here is cheap and detectable.',
-    '  • `ignored` — IRREVERSIBLE by default and, in its bare form, checked by NOTHING. A wrong `ignored` ' +
+    '  • `ignored` — FINAL unless someone later notices and runs `--reopen`, and in its bare form checked by NOTHING. A wrong `ignored` ' +
       'DESTROYS a true candidate silently. Cite your evidence and it gets verified like any other claim:',
     `  node "${path.join(HERE, 'dispose.mjs')}" ${sessionId} --list`,
     `  node "${path.join(HERE, 'dispose.mjs')}" ${sessionId} c1=stored:<record-uuid> c2=documented:<path#anchor> ` +
-      'c3=ignored:covered:<path|§N|record-id>  c4=ignored:<reason, only when there is nothing to cite>',
+      'c3=ignored:covered:<path|§N|record-id>  "c4=ignored:could not be verified"  c5=ignored:<reason, only when there is nothing to cite>',
     `  node "${path.join(HERE, 'dispose.mjs')}" ${sessionId} --reopen <cN> [why]   # undo a wrong \`ignored\``,
-    'Cannot verify one? LEAVE IT PENDING. Unsettled costs one line; a wrong memory is recalled as authoritative, ' +
-      'and a wrongly-ignored one is simply gone.',
+    'Cannot verify one? Settle it `ignored:could not be verified`: no later session is better placed to verify it ' +
+      'than you are now. ' +
+      (capOn
+        ? 'A candidate left unsettled is offered to other sessions once this one goes idle, and once ' +
+          `it has been offered on ${ORPHAN_CAP_DAYS} separate days it is auto-ignored without review. `
+        : '') +
+      'A wrong `ignored` can be undone with `--reopen`.',
   );
   return lines;
 }
@@ -227,9 +240,19 @@ export function renderNudge(pending, sessionId) {
  * and must verify against the repo rather than against recollection. The ordinary nudge can lean on
  * "you were there"; this one must not let the reader think they were.
  */
-export function renderOrphanNudge(orphan, ageHours) {
+/**
+ * The candidates an orphan block lists by name: the first NUDGE_ORPHAN_MAX, in queue order. The rest are only
+ * counted ("… and N more"). A claim on delivery names exactly these (sweep.mjs `planClaimRenewals`), so the
+ * orphan cap charges an offer day only to a candidate a reader was actually shown. One function for both,
+ * so the list a block renders and the list its claim names cannot drift apart.
+ */
+export function orphanShown(orphan) {
+  return (orphan?.pending ?? []).slice(0, NUDGE_ORPHAN_MAX);
+}
+
+export function renderOrphanNudge(orphan, ageHours, { capOn = capIsOn() } = {}) {
   if (!orphan || !orphan.pending.length) return [];
-  const shown = orphan.pending.slice(0, NUDGE_ORPHAN_MAX);
+  const shown = orphanShown(orphan);
   const rest = orphan.pending.length - shown.length;
   /**
    * THE OPENING LINE MUST NOT READ "THIS IS NOT YOUR SESSION'S WORK".
@@ -248,12 +271,13 @@ export function renderOrphanNudge(orphan, ageHours) {
    * that a better-positioned session exists. There isn't one. The queue goes to whoever is here, and
    * "someone else will" resolves to nobody.
    *
-   * WHAT IS DELIBERATELY NOT DONE: this stays DISCRETIONARY. No forced settlement, no gate on the
-   * turn, no nag escalation. "Cannot verify it? leave it pending" remains a correct outcome and is
-   * restated below — an agent pressured into settling what it cannot check will produce a confident
-   * wrong `ignored`, which is irreversible and destroys a true candidate silently. The change is to
-   * the REASONING the reader brings, not to their freedom: defer because you genuinely cannot judge
-   * it, never because it belongs to someone else.
+   * WHAT IS DELIBERATELY NOT DONE: no forced settlement, no gate on the turn, no nag escalation.
+   * What the block asks for instead is a settlement the reader CAN make truthfully: a candidate
+   * it cannot verify is settled `ignored:could not be verified`, which says exactly that and can be
+   * reopened. Leaving it unsettled is not a safer choice: no later reader is better placed, and the
+   * orphan cap auto-ignores it after ORPHAN_CAP_DAYS distinct days with only the day count as its reason.
+   * What must NOT happen is a confident wrong `ignored` (a guessed `covered:` citation, a "premise is
+   * false" that was never checked): that reads as a judgement and nobody reopens it.
    */
   const lines = [
     `ORPHANED MEMORY CANDIDATES (${orphan.pending.length} pending, from session ${orphan.sid.slice(0, SID_DISPLAY_LEN)} — ` +
@@ -293,29 +317,30 @@ export function renderOrphanNudge(orphan, ageHours) {
       'it); private/churny operational context is a `memory` record.',
     // Calling `ignored` outright IRREVERSIBLE two lines above printing the `--reopen` undo command
     // is true-ish, but together they read as "never dismiss anything", which is not the intent;
-    // "comes back ONLY if a later reader notices" is the more honest claim.
+    // "comes back ONLY if a later reader notices" is the more accurate claim.
     'AND THE DISPOSITIONS ARE NOT SYMMETRIC — `stored` is reversible and machine-verified; `ignored` ' +
       'leaves the queue and comes back ONLY if some later reader notices and runs `--reopen`. Assume ' +
       'nobody will. So `ignored` earns the HIGHER bar — cite it, and the citation gets checked:',
     `  node "${path.join(HERE, 'dispose.mjs')}" ${orphan.sid} --list`,
     `  node "${path.join(HERE, 'dispose.mjs')}" ${orphan.sid} c1=stored:<record-uuid> c2=documented:<path#anchor> ` +
-      'c3=ignored:covered:<path|§N|record-id>  c4=ignored:<reason, only when there is nothing to cite>',
+      'c3=ignored:covered:<path|§N|record-id>  "c4=ignored:could not be verified"  c5=ignored:<reason, only when there is nothing to cite>',
     `  node "${path.join(HERE, 'dispose.mjs')}" ${orphan.sid} --reopen <cN> [why]   # undo a wrong \`ignored\``,
     'Note the session id — dispose.mjs is addressed per session, so pass THAT id, not your own.',
-    // THE DISCRETION CLAUSE, restated at the end because the opening line now pushes the other way.
-    // Both halves are load-bearing: "you may leave it" keeps a pressured agent from manufacturing a
-    // confident `ignored` it cannot support (irreversible, and it destroys a true candidate silently),
-    // while naming the ONE reason that does not count keeps that permission from swallowing the rule.
-    'THIS IS DISCRETIONARY. Cannot verify one from here? LEAVE IT PENDING — a guessed `ignored` is ' +
-      'irreversible and destroys a true candidate silently. Ignoring with an honest cited reason is equally ' +
-      'a settlement. Two things to know before you choose, because both cut against a reflex: ' +
-      '(a) PENDING MEANS PARKED, NOT PASSED ON — this block re-fires only when the pending set CHANGES, so ' +
-      'leaving all of it pending means you will not see it again this session, and no other session can be ' +
-      'offered it while your claim keeps renewing. It is not going back to a pool someone else is working. ' +
-      '(b) `ignored:covered:<path>` is machine-checked for EXISTENCE ONLY — nothing verifies the cited doc ' +
-      'actually COVERS the candidate, so a plausible-but-wrong citation passes every time. The check cannot ' +
-      'catch that; you are the only thing that can. Settle what you can judge, park what you cannot, and ' +
-      'never settle something merely to clear it.',
+    // THE CANNOT-VERIFY CLAUSE. Naming `ignored:could not be verified` gives a reader who cannot check
+    // a candidate a true settlement to make, so it neither parks the queue nor manufactures a confident
+    // `ignored` it cannot support; the EXISTENCE ONLY warning keeps a guessed `covered:` from passing as one.
+    'Cannot verify one from here? Settle it `ignored:could not be verified`: no later session is better ' +
+      'placed to verify it than you are now. Leaving it unsettled does not pass it on: this block re-fires ' +
+      'only when the pending set CHANGES, so you will not see it again this session, and no other session ' +
+      'can be offered it while your claim keeps renewing. ' +
+      (capOn
+        ? `A candidate still pending once it has been offered on ${ORPHAN_CAP_DAYS} separate days is ` +
+          'auto-ignored without review. '
+        : '') +
+      'A wrong `ignored` can be undone with `--reopen`. One check you are the ' +
+      'only safeguard for: `ignored:covered:<path>` is machine-checked for EXISTENCE ONLY, so a ' +
+      'plausible-but-wrong citation passes every time. Settle every candidate, and if you could not verify ' +
+      'one, say so rather than cite something that does not cover it.',
   );
   return lines;
 }

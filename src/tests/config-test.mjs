@@ -241,7 +241,7 @@ try {
      * re-export faithfully carried a value fixed before the test set anything. Re-importing with a
      * query can only prove wiring for a module with no cached dependencies.
      *
-     * A child process is the honest instrument: a clean module graph, the env set before any of it
+     * A child process is the right instrument: a clean module graph, the env set before any of it
      * evaluates — the same shape a real hook invocation has.
      */
     const cfg = write('wirehanded2.json', JSON.stringify({ HANDED_TTL_MS: 45 * 60_000 }));

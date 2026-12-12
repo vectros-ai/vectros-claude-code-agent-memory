@@ -7,14 +7,16 @@
  * DIFFERENT population — a candidate with ZERO backing record at all, which can never be settled
  * through any records-addressed path. This module handles the population that tool deliberately
  * leaves alone: a session that DOES have real records, where a real
- * candidate genuinely sits pending because nobody has done the work to settle it. That candidate
- * is not wrong to leave pending forever in principle (`nudge.mjs`: "cannot verify it? leave it
- * pending" is a correct outcome) — but `queue.mjs`'s `markHanded` deliberately re-offers an
+ * candidate genuinely sits pending because nobody has done the work to settle it. A reader who
+ * cannot verify a candidate is told to settle it `ignored:could not be verified` — but some
+ * readers settle nothing, and `queue.mjs`'s `markHanded` deliberately re-offers an
  * orphaned queue forever rather than ever stranding it silently, and in practice nobody wants to
  * spend the work fully verifying a stranger's proposed candidate, so a few queues were measured
  * recirculating for over a week with no progress. This is the backstop: not a judgement that the
  * candidate is wrong, only that it has had a fair, bounded amount of real-calendar-time exposure
- * and nobody took it.
+ * and nobody took it. A candidate with no record (its write parked or quarantined) is outside this
+ * population altogether: it is never offered and never capped, and stays visible only in
+ * `report.mjs`'s PARKED and quarantined counts (spool.mjs `noRecordIds`).
  *
  * WHY DISTINCT DAYS, NOT A RAW `handed`-EVENT COUNT OR A DISTINCT-SESSION COUNT. Measured live: one
  * session re-affirms its OWN claim on every prompt it submits while it holds it (`markHanded`
@@ -39,6 +41,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { inMemoryHome, orphanCapOffFile, queueDir, slug } from './paths.mjs';
 import { read as readQueue } from './queue.mjs';
+import { noRecordIds } from './spool.mjs';
 import { isReal } from './residual.mjs';
 import { excludedSessionCheck } from './exclusion.mjs';
 import { ORPHAN_CAP_DAYS, ORPHAN_CAP_DEBOUNCE_MS, ORPHAN_CAP_MAX_PER_RUN } from './config.mjs';
@@ -113,6 +116,33 @@ export function distinctHandedDates(sid, { queueD = queueDir() } = {}) {
 }
 
 /**
+ * The distinct dates on which each CANDIDATE was offered: a `handed` event's `ids` name the candidates
+ * that claim offered. A `handed` event without `ids` (written before the field existed) counts for no
+ * candidate. That direction is the safe one: the cap ignores a candidate without review, so an unknown
+ * offer must delay it, not hasten it. The queue-wide count above stays the cheap gate (a candidate
+ * cannot have more offer days than its queue); this decides which candidates have earned the breach.
+ */
+export function handedDaysById(sid, { queueD = queueDir() } = {}) {
+  const byId = new Map();
+  let lines;
+  try { lines = fs.readFileSync(path.join(queueD, `${slug(sid)}.jsonl`), 'utf8').split('\n').filter(Boolean); }
+  catch { /* silence-ok: no queue file means no offers to count, the same reading distinctHandedDates takes. */ return byId; }
+  for (const l of lines) {
+    let e;
+    try { e = JSON.parse(l); } catch { /* silence-ok: a torn line is skipped, as in distinctHandedDates. */ continue; }
+    if (e.op !== 'handed' || !Array.isArray(e.ids)) continue;
+    const d = String(e.at || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    for (const id of e.ids) {
+      if (typeof id !== 'string' || !id) continue;
+      if (!byId.has(id)) byId.set(id, new Set());
+      byId.get(id).add(d);
+    }
+  }
+  return byId;
+}
+
+/**
  * Classify ONE queue. Pure — `handedDays` is passed in rather than read here, so the predicate is
  * exercisable over a synthetic Set without a real queue file (`tests/orphan-cap-test.mjs`).
  *
@@ -140,7 +170,7 @@ export function classifyOrphanQueue(q, opts = {}) {
  * all apply to this exact directory), and only files that actually have SOMETHING pending (a settled queue can never
  * breach, so skipping it here is one less file this cheap, inline, per-Stop scan has to fold).
  */
-export function collectOrphanCandidates({ queueD = queueDir(), isExcluded = excludedSessionCheck() } = {}) {
+export function collectOrphanCandidates({ queueD = queueDir(), isExcluded = excludedSessionCheck(), noRecord = noRecordIds } = {}) {
   const queues = [];
   let files;
   try { files = fs.readdirSync(queueD).filter((f) => f.endsWith('.jsonl')); }
@@ -153,7 +183,31 @@ export function collectOrphanCandidates({ queueD = queueDir(), isExcluded = excl
     // Settling is a records write. A session that originated in an excluded directory must not get one,
     // whatever the list said when it was captured. → exclusion.mjs.
     if (isExcluded(sid, { queueDirs: [q.cwd, q.projectDir].filter(Boolean) })) continue;
-    queues.push({ sid, pending: q.pending, handedDays: distinctHandedDates(sid, { queueD }) });
+    /**
+     * ONLY CANDIDATES THAT CAN BE SETTLED NOW, before any budget is spent on them. With no externalId,
+     * or with a write that was parked or quarantined, a candidate has no record and never will; with
+     * a write still owed, it has none yet. Left in, they took the per-run budget first on every run
+     * (the plan takes queues and candidates in the same order each time), so the settleable
+     * candidates behind them were deferred forever. An owed one is reached on a later run, once its
+     * write lands. → spool.mjs `noRecordIds`.
+     */
+    const handedDays = distinctHandedDates(sid, { queueD });
+    // Below the day cap the queue cannot breach, so its spool is not read: this runs inline on Stop.
+    if (handedDays.size < ORPHAN_CAP_DAYS) { queues.push({ sid, pending: q.pending, handedDays }); continue; }
+    const { unrecordable, owed } = noRecord(sid);
+    /**
+     * EACH CANDIDATE ON ITS OWN OFFER DAYS. The queue's days are not the candidate's: a candidate whose write
+     * landed late (an owed write held through a long 402 pause) was not offered while it was owed, so the
+     * queue could have reached the cap on its siblings' offers alone, and the next run would have ignored it
+     * the moment it landed, unread. It breaches only once it has itself been offered on ORPHAN_CAP_DAYS days.
+     */
+    const daysById = handedDaysById(sid, { queueD });
+    // `offeredDays` rides along so the ignore reason states the candidate's own count, not the queue's.
+    const pending = q.pending.filter((c) => c.externalId && !unrecordable.has(c.externalId) && !owed.has(c.externalId)
+      && (daysById.get(c.externalId)?.size ?? 0) >= ORPHAN_CAP_DAYS)
+      .map((c) => ({ ...c, offeredDays: daysById.get(c.externalId).size }));
+    if (!pending.length) continue;
+    queues.push({ sid, pending, handedDays });
   }
   return queues;
 }

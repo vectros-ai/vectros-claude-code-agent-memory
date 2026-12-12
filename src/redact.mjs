@@ -99,7 +99,7 @@ const SECRET_PATTERNS = [
   // Base64url (the JWT segment alphabet) legally ends in `-`/`_`, so `\b` after that character
   // class has the same trailing-boundary bug as glpat/xox above — anchor with a lookahead instead.
   { name: 'jwt', re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g },
-  // This package's OWN partner-API key formats (`sk_live_`/`sk_test_`/`ssk_live_`/`ssk_test_`) —
+  // This package's OWN Vectros API key formats (`sk_live_`/`sk_test_`/`ssk_live_`/`ssk_test_`) —
   // the single most likely secret to appear in one of this package's own transcripts, since it's
   // exactly the credential this tool itself uses (VECTROS_API_KEY).
   { name: 'vectros-api-key', re: /(?<![A-Za-z0-9_-])(sk|ssk)_(live|test)_[A-Za-z0-9_-]{28,}(?![A-Za-z0-9_-])/g },

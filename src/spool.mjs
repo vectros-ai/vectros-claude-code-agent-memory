@@ -34,7 +34,7 @@ import path from 'node:path';
 import { spoolDir, spoolFor, spoolOffFile, slug } from './paths.mjs';
 import { excludedSessionCheck } from './exclusion.mjs';
 import { SPOOL_MAX_ATTEMPTS, SPOOL_FLUSH_MAX_PER_RUN, SPOOL_DRAIN_MAX_SESSIONS } from './config.mjs';
-import { propose, paused, supersedeByExternalId, CHARGEABLE } from './candidates.mjs';
+import { propose, paused, overLimited, markOverLimit, supersedeByExternalId, CHARGEABLE } from './candidates.mjs';
 
 export const spoolPath = spoolFor;
 
@@ -160,7 +160,43 @@ export function read(sessionId, dir) {
     (n >= SPOOL_MAX_ATTEMPTS ? parked : owed).push({ ...ev, attempts: n });
   }
   const quarantined = [...quarantinedIds].map(([externalId, why]) => ({ externalId, why }));
-  return { owed, parked, quarantined, synced: synced.size, events, state: 'ok' };
+  return { owed, parked, quarantined, synced: synced.size, syncedIds: synced, events, state: 'ok' };
+}
+
+/**
+ * The candidates of one session whose write has ended without a record and never will get one: PARKED
+ * (the store refused it until the retry budget ran out) or QUARANTINED (the redaction gate refused to
+ * send it). `owed` is the same fact, not yet final: the write may still land.
+ *
+ * WHY THIS EXISTS. Settling a candidate is a records write, addressed by its record. A candidate with
+ * no record therefore cannot be settled by anyone: `dispose.mjs --list` does not show it, and the
+ * orphan cap finds nothing to write. Counted as pending, such a candidate kept an orphaned queue on
+ * offer to every session forever, and spent the orphan cap's per-run budget on candidates it could
+ * never settle, so the settleable ones queued behind them were never reached. The orphan nudge and
+ * the orphan cap filter these out when they read a queue (sweep.mjs `orphanedPending`, orphan-cap.mjs
+ * `collectOrphanCandidates`).
+ *
+ * FILTERED AT READ TIME, NOT SETTLED. Nothing is written to the queue, so this is undone by whatever
+ * changes the spool: a candidate quarantined and later synced has a record, and is counted again. The
+ * cost is that the queue file still holds a pending candidate, so `reap.mjs` keeps it (a queue with
+ * pending candidates is never pruned), and keeps THIS spool with it, because the spool is the only
+ * thing that says those candidates have no record (reap.mjs `classifySpool`). That is accepted: both
+ * files are small, the loss stays visible in `report.mjs`'s PARKED and quarantined counts, and a local
+ * settle event would claim a disposition nobody made.
+ *
+ * Returns `{ unrecordable, owed }`, two Sets of externalIds. An unreadable spool returns both empty:
+ * filtering nothing keeps a candidate on offer, which is the safe direction.
+ */
+export function noRecordIds(sessionId, dir) {
+  return noRecordFrom(read(sessionId, dir));
+}
+
+/** The same answer from a spool already read with `read()` (reap.mjs has one in hand). */
+export function noRecordFrom(s) {
+  if (!s || s.state !== 'ok') return { unrecordable: new Set(), owed: new Set() };
+  const unrecordable = new Set(s.parked.map((e) => e.externalId));
+  for (const q of s.quarantined) if (!s.syncedIds.has(q.externalId)) unrecordable.add(q.externalId);
+  return { unrecordable, owed: new Set(s.owed.map((e) => e.externalId)) };
 }
 
 export const markSynced = (sessionId, externalId) => append(sessionId, { op: 'synced', externalId });
@@ -227,6 +263,13 @@ export async function flush(sessionId, opts = {}) {
     const s0 = read(sessionId);
     return { attempted: 0, synced: 0, failed: 0, quarantined: 0, parked: s0.parked.length, skipped: 'schema-absent' };
   }
+  // The over-limit latch: the store answered 402 within SPOOL_OVER_LIMIT_RECHECK_MS. Skipped for the
+  // same reason as the schema gap, and before the redaction gate, because every attempt would pay a
+  // classifier call for a write the account cannot make. Everything stays owed. → candidates.mjs § overLimited.
+  if (overLimited()) {
+    const s0 = read(sessionId);
+    return { attempted: 0, synced: 0, failed: 0, quarantined: 0, parked: s0.parked.length, skipped: 'over-limit' };
+  }
   const s = read(sessionId);
   if (s.state === 'corrupt') return { attempted: 0, synced: 0, failed: 0, quarantined: 0, parked: s.parked.length, skipped: 'corrupt' };
   if (!s.owed.length) return { attempted: 0, synced: 0, failed: 0, quarantined: 0, parked: s.parked.length, skipped: null };
@@ -275,12 +318,13 @@ export async function flush(sessionId, opts = {}) {
      * before provisioning would have been lost, by the mechanism written to prevent exactly that.
      *
      * So: classify, and charge only `rejected` — the store looked at THIS body and refused it, and
-     * the same bytes will be refused forever. An environment failure (no key, auth, rate-limited,
-     * schema absent, unreachable) applies identically to every remaining entry, so there is nothing
-     * to learn by trying them: HALT the batch and leave everything owed. The next Stop retries for
+     * the same bytes will be refused forever. An environment failure (no key, auth, over-limit,
+     * rate-limited, schema absent, unreachable) applies identically to every remaining entry, so
+     * there is nothing to learn by trying them: HALT the batch and leave everything owed. The next Stop retries for
      * free. `rate-limited` (429) joined this list after it was found falling through to
      * `rejected` — the same bytes succeed once the window resets, so charging it risked parking
-     * real candidates permanently under a busy drain.
+     * real candidates permanently under a busy drain. `over-limit` (402) joined it for the
+     * same reason: a credit or usage limit refuses every call until it is raised, whatever the body.
      */
     const fail = {};
     // Two kinds of owed work share one fold: a proposal to create, and a supersession to apply.
@@ -347,6 +391,9 @@ export async function flush(sessionId, opts = {}) {
       continue;
     }
     halted = fail.reason || 'unknown';
+    // A 402 is about the account, so the next attempt, in this drain or the next Stop, would pay the
+    // classifier only to hear it again. → candidates.mjs § overLimited.
+    if (halted === 'over-limit') markOverLimit(sessionId);
     break;
   }
   if (synced || failed || quarantined || conflicted || halted) {
@@ -398,10 +445,11 @@ export async function drainAll(sessionId, { maxSessions = SPOOL_DRAIN_MAX_SESSIO
   if (sessionId) await run(sessionId);
   // A paused flush attempts nothing, so iterating the rest would be pure file reads for no
   // possible write. Stop at the first sign of it rather than reading 60 spools to learn it 60x.
-  if (paused()) return receipts;
+  if (paused() || overLimited()) return receipts;
 
   for (const sid of listSpools().sort()) {
     if (receipts.length >= maxSessions) break;
+    if (overLimited()) break;   // a 402 in the last flush set the latch: the rest would only pay to hear it again
     if (seen.has(spoolPath(sid))) continue;   // compare PATHS: `sid` here is already slugged
     if (!read(sid).owed.length) continue;
     // Another session's owed proposals become records here. Not for one that originated in an excluded

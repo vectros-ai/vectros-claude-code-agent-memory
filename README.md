@@ -178,12 +178,14 @@ After setting a credential, restart Claude Code so the new `settings.json` entri
 ## CLI reference
 
 ```
-claude-code-agent-memory <command>
+claude-code-agent-memory <command> | --help | --version
 
   init [--dry-run]   deploy the hook runtime and wire it into ~/.claude/settings.json
   set-token          store CLAUDE_CODE_OAUTH_TOKEN (read from stdin) for the capture/recall-
                      eval workers' nested `claude -p` child — OS keychain if available, else
                      the plaintext credentials.json fallback tier
+  --help, -h         print this usage (also `help`)
+  --version, -v      print the installed package version
 
 Env:
   VECTROS_MEMORY_HOME   where the runtime deploys (default: <claude config dir>/vectros-memory)
@@ -226,14 +228,16 @@ above:
   node dispose.mjs <sessionId> \
     c1=stored:<record-uuid> \
     "c2=ignored:already covered by existing docs" \
-    c3=documented:path/to/your/docs.md#anchor
+    c3=documented:path/to/your/docs.md#anchor \
+    "c4=ignored:could not be verified"
   ```
   A `stored:` disposition is read back from your Vectros store before it's accepted — a bad id is
   refused rather than silently mis-filed. A `documented:` or `ignored:covered:` path is checked
   against your project, normally the git working tree you run the command from; a path outside it is
   refused, and so is any path when you run the command from the runtime directory or a directory beneath it. For those
   two forms run it from inside your project, giving the full path to `dispose.mjs` (the nudge prints
-  the command that way). A disposed candidate is never re-offered, so leave one pending rather than guess at it.
+  the command that way). A disposed candidate is never re-offered unless someone runs `--reopen`, so settle one you cannot verify as
+  `ignored:could not be verified` rather than guess at a reason or a citation.
 
 Two more scripts in the same directory run automatically off the Stop hook and rarely need a
 manual invocation, but both support one when you want to see (or force) what they'd do:
@@ -241,10 +245,14 @@ manual invocation, but both support one when you want to see (or force) what the
 - **`node reap.mjs [--apply]`** — prunes `state/` and `queue/` of stale/phantom session data (dry
   run by default; prints a receipt of what it pruned, deferred, and refused, and why).
 - **`node orphan-cap-worker.mjs [--apply]`** — runs the orphan-cap backstop below on demand (dry
-  run by default; prints exactly which candidates it would auto-ignore and why).
+  run by default; prints each queue over the cap, why, and how many candidates it would try to
+  auto-ignore).
 
 **The orphan-cap backstop.** A candidate nobody has settled keeps getting re-offered to whichever
-session is around, on purpose — nothing is ever silently stranded. If one goes unsettled across
+session is around, on purpose — nothing is ever silently stranded. A candidate whose write was
+refused until its retries ran out, or held back by the redaction check, has no record and cannot be
+settled: it is not offered and not auto-ignored, and `report.mjs` counts it under PARKED or
+quarantined. One whose write has not landed yet is offered once it lands. If one goes unsettled across
 `ORPHAN_CAP_DAYS` *distinct calendar days* (default 7 — not raw offers, so one long session
 re-checking it all day never counts as more than a single day), it is auto-disposed `ignored`,
 citing the day count as the reason. This is always reversible:
@@ -254,6 +262,12 @@ node dispose.mjs <sessionId> --reopen <cN> "why this deserved a second look"
 `report.mjs`'s DISPOSITION line shows both the live threshold and how many `ignored` dispositions
 were the backstop acting rather than a human call. `touch ORPHAN_CAP_OFF` in the runtime directory
 (or `VECTROS_MEM_ORPHAN_CAP_OFF=1`) turns it off entirely.
+
+**At a credit or usage limit.** When the Vectros API answers `402` to a spooled write, the spool stops
+sending for `VECTROS_MEM_SPOOL_OVER_LIMIT_RECHECK_MS` (default 3600000, one hour), then tries once more. The
+proposals stay owed and are written at the first try after the limit is raised or the period resets, and
+`report.mjs` prints `spooled writes paused` while the pause lasts. Deleting the `over-limit.*` file in the
+runtime directory forces an immediate retry.
 
 Every tunable the loop uses (retrieval window sizes, debounce timers, budget caps, …) lives in
 `config.mjs` in the runtime directory, with its shipped default and an env-var override
@@ -436,8 +450,8 @@ verbatim, but adapted from the real operating principles this package's own auth
 day: treat a recall hit as authoritative for what a past session *decided*, never as evidence of
 what the code *currently does*; before disposing a candidate, ask whether it's actually true
 (verified against the code, not a description of it), whether it's already known, and whether a
-future session would really act differently for having read it; leave a candidate pending rather
-than guess when you're not sure. Copy what's useful into your own project's CLAUDE.md.
+future session would really act differently for having read it; settle a candidate you cannot
+verify as `ignored:could not be verified` rather than guess. Copy what's useful into your own project's CLAUDE.md.
 
 ## Contributing / running the test suite
 

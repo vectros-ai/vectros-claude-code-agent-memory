@@ -73,22 +73,20 @@ Settle accordingly:
   recall the right question.
 - **Doesn't clear question 1 or 2** → `ignored:<reason>`, and say *why* — a bare ignore is a black
   box to whoever reads the disposition log later, including a future you.
-- **Not sure yet** → leave it pending rather than guess. A wrong `ignored` deletes a candidate that
-  won't come back; a wrong `stored` pollutes every future session's recall. Pending costs nothing
-  but a line in the queue — a pending candidate keeps getting surfaced to whichever session is
-  around, on purpose, so it is never silently forgotten. It doesn't stay pending forever, though:
-  if nobody settles it, the orphan-cap backstop (see the README) eventually auto-disposes it
-  `ignored` on its own. That backstop is insurance against a candidate rotting in the queue
-  unbounded — it is not a substitute for actually reviewing, and it's always reversible with
-  `--reopen` if it acted on something that deserved a second look.
+- **Can't verify it** → `ignored:could not be verified`. No later session is better placed to check
+  it than the one looking at it now, and a candidate left unsettled is not kept safe: once it has
+  been offered on `ORPHAN_CAP_DAYS` separate days (default 7), the orphan-cap backstop (see the
+  README) auto-ignores it without anyone reviewing it (unless the backstop is turned off). Saying you could not verify it is the
+  accurate record; guessing is not. A wrong `ignored` settles a true candidate as worthless until
+  someone runs `--reopen`; a wrong `stored` pollutes every future session's recall.
 
 ## The loop is provisional by design — use that
 
 Recall injects automatically; capture distills automatically; but disposition is a decision, on
 purpose. Nothing you capture reaches another session's context until something — you, or an agent
 you've trusted with the tool access — has looked at it and said yes. Don't try to route around
-that by disposing everything as `stored` reflexively to "clear the queue" — an unreviewed queue is
-honest about what it is; a queue full of low-value stored records is not, and it's much harder to
+that by disposing everything as `stored` reflexively to "clear the queue" — an unreviewed queue shows
+plainly that it is unreviewed; a queue full of low-value stored records does not, and it's much harder to
 notice and fix later.
 
 <!--

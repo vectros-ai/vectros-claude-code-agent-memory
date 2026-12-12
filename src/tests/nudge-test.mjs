@@ -129,7 +129,7 @@ console.log('\n=== 6. THE DISPOSAL INSTRUCTIONS (the wrong-`ignored` failure mod
 /**
  * A settling session verified a candidate "against the repo" — the old wording — checked two repo docs
  * that were STALE, and disposed a TRUE candidate as `ignored:PREMISE IS FALSE`. `ignored` is
- * irreversible and unverified, so the candidate was destroyed.
+ * final unless reopened, and unverified, so the candidate was destroyed.
  *
  * These assert the two things the block must now SAY, because the block is the only place the
  * rule reaches the agent that is about to act: verify against the DECIDING ARTIFACT (not a doc
@@ -153,11 +153,43 @@ console.log('\n=== 6. THE DISPOSAL INSTRUCTIONS (the wrong-`ignored` failure mod
   check('it asks IS IT TRUE as a peer of IS IT ALREADY KNOWN',
     /IS IT TRUE\?/.test(text) && /ALREADY KNOWN\?/.test(text));
   check('it states that `stored` is REVERSIBLE and machine-verified', /REVERSIBLE.*MACHINE-VERIFIED/s.test(text));
-  check('it states that `ignored` is IRREVERSIBLE and unchecked', /IRREVERSIBLE/.test(text) && /checked by NOTHING/.test(text));
+  check('it states that `ignored` is FINAL unless reopened, and unchecked', /FINAL unless someone later notices and runs `--reopen`/.test(text) && /checked by NOTHING/.test(text));
   check('it says `ignored` gets the HIGHER bar (the counter-intuitive direction)',
     /HIGHER bar than `stored`/.test(text), text.slice(-900));
   check('it teaches the CITED ignore form', /ignored:covered:/.test(text));
   check('it teaches --reopen as the undo', /--reopen/.test(text));
+  /**
+   * A CANDIDATE THE READER CANNOT VERIFY IS SETTLED, NOT PARKED. The reader holding its own queue is
+   * the best-placed one it will get, so the block names the literal settlement for that case, shows it
+   * quoted as ONE argument (dispose.mjs reads one argv entry per spec, so an unquoted reason with
+   * spaces is refused), and states the day cap that ends an unsettled candidate anyway.
+   */
+  check('it names `ignored:could not be verified` for what the reader cannot verify',
+    /Settle it `ignored:could not be verified`/.test(text), text.slice(-700));
+  check('...and lists it among the dispose forms as one quoted argument',
+    /"c4=ignored:could not be verified"/.test(text), text.slice(-900));
+  check('it no longer tells the reader to leave a candidate pending', !/LEAVE IT PENDING/i.test(text));
+  check('it states the day cap, computed from ORPHAN_CAP_DAYS (default 7)',
+    /once it has been offered on 7 separate days it is auto-ignored without review/.test(text), text.slice(-700));
+  {
+    // The day-cap sentence is true only while the backstop is on: with it off, it is not printed, and
+    // nothing else in the block changes.
+    const off = renderNudge(pend, 'some-session', { capOn: false }).join('\n');
+    check('backstop off: no auto-ignore promise', !/auto-ignored/.test(off), off.slice(-500));
+    check('...the rest of the cannot-verify sentence stays',
+      /Settle it `ignored:could not be verified`: no later session is better placed to verify it than you are now\. A wrong `ignored` can be undone with `--reopen`\./.test(off), off.slice(-500));
+    check('backstop on: the promise is printed', /auto-ignored without review/.test(renderNudge(pend, 'some-session', { capOn: true }).join('\n')));
+  }
+  {
+    // The number is COMPUTED where it is printed: a different setting must change the sentence.
+    const { spawnSync } = await import('node:child_process');
+    const js = `const { renderNudge } = await import(${JSON.stringify(pathToFileURL(path.join(DIR, 'nudge.mjs')).href)});`
+      + `process.stdout.write(renderNudge(Array.from({ length: ${NT} }, (_, i) => ({ id: 'c' + (i + 1), title: 't', body: 'b' })), 's').join('\\n'));`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', js],
+      { env: { ...process.env, VECTROS_MEM_ORPHAN_CAP_DAYS: '3' }, encoding: 'utf8' });
+    check('...and follows VECTROS_MEM_ORPHAN_CAP_DAYS (3 → "3 separate days")',
+      r.status === 0 && /offered on 3 separate days/.test(r.stdout), (r.stderr || r.stdout).slice(-400));
+  }
   /**
    * IT MUST FIT AT WORST CASE, NOT AT FIXTURE CASE. This check used `NUDGE_THRESHOLD` candidates
    * titled `t0` with body `b` — about 2.8K of 9500 — so it could not fail no matter how large the

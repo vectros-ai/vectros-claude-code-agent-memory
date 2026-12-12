@@ -98,7 +98,7 @@ const CLAUDE_BIN =
 
 /**
  * Max windows per worker run. Not a coverage limit — the gate re-fires at the next Stop and the
- * drain resumes from the watermark, because the watermark is always honest now. It is a runaway
+ * drain resumes from the watermark, because the watermark is always accurate now. It is a runaway
  * bound: 8 x 400K = 3.2M chars, far past any real arc, so a pathological transcript cannot spin
  * this process forever. If it ever binds, the log says so rather than the drain quietly stopping.
  */
@@ -379,7 +379,7 @@ async function main() {
   // Do NOT add a lookahead like `sliceSince(offset).remaining === 0` to decide whether to continue:
   // `remaining` is measured AFTER the window it describes, so on the FINAL window it is 0 and the
   // loop breaks before distilling it. That drops the tail (e.g. the last 37K of a 1234K
-  // transcript), where the conclusions are. The watermark holds honestly (so the next Stop
+  // transcript), where the conclusions are. The watermark holds accurately (so the next Stop
   // recovers it), but a session ending there would lose that text: a "silently skip the arc"
   // failure, one window wide.
   let windows = 0;

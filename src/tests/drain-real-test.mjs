@@ -88,7 +88,7 @@ for (const w of windows) {
 check('windows are CONTIGUOUS — every char handed to exactly one window', !gap);
 
 console.log('\n=== the watermark tells the truth ===');
-console.log(`  watermark: ${Math.round(q.offset / 1000)}K   transcript: ${Math.round(TOTAL / 1000)}K   ${q.offset === TOTAL ? 'PASS — fully drained' : (q.offset === cursor ? 'PASS — equals what was actually read (drain stopped honestly)' : '*** watermark != text read ***')}`);
+console.log(`  watermark: ${Math.round(q.offset / 1000)}K   transcript: ${Math.round(TOTAL / 1000)}K   ${q.offset === TOTAL ? 'PASS — fully drained' : (q.offset === cursor ? 'PASS — equals what was actually read (drain stopped where its read did)' : '*** watermark != text read ***')}`);
 check('the watermark equals what was actually read — never `total`', q.offset === cursor, `offset=${q.offset} read-to=${cursor}`);
 console.log(`  candidates proposed: ${q.pending.length}`);
 

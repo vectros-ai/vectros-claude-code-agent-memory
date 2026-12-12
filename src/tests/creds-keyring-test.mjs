@@ -109,7 +109,7 @@ console.log('\n=== 4. CLAUDE_CODE_OAUTH_TOKEN: OS-keychain round trip ===');
         probeError = e;
       }
       if (!keychainAvailable) {
-        // A skip is honest on a platform/install with no usable store — but where a store is
+        // A skip is correct on a platform/install with no usable store — but where a store is
         // SUPPOSED to exist (CI provisions one), an absent one is a broken harness, not a
         // platform fact. Fail loudly instead of quietly leaving this unpinned forever.
         if (process.env.VECTROS_REQUIRE_KEYCHAIN_TESTS === '1') {

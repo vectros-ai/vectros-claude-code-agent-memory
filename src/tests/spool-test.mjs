@@ -35,7 +35,9 @@ const drainAll = (sid, opts = {}) => _drainAll(sid, { gateImpl: PASS_GATE, ...op
 const { spoolOffFile, verdictMutationsOffFile } = await import('../paths.mjs');
 // The latch path is PER-CONTEXT (keyed by API base URL), so the module owns it — a test that
 // addressed the bare paths.mjs name would be creating and deleting a file nothing reads.
-const { gapFile: candidateSchemaGapFile } = await import('../candidates.mjs');
+const { gapFile: candidateSchemaGapFile, overLimitFile, bySession } = await import('../candidates.mjs');
+const clearOverLimit = () => { try { fs.unlinkSync(overLimitFile()); } catch { /* fine */ } };
+clearOverLimit();
 
 try { fs.unlinkSync(candidateSchemaGapFile()); } catch { /* fine */ }
 /**
@@ -64,7 +66,7 @@ try { fs.unlinkSync(verdictMutationsOffFile()); } catch { /* fine */ }
 
 const SID = 'spool-test-0001';
 const P = spoolPath(SID);
-const reset = () => { try { fs.unlinkSync(P); } catch { /* fine */ } };
+const reset = () => { try { fs.unlinkSync(P); } catch { /* fine */ } clearOverLimit(); };
 const cand = (n) => ({ title: `t${n}`, body: `b${n}`, kind: 'project' });
 
 // A fake transport, same shape as candidates-test's — flush reaches the network through `propose`.
@@ -237,6 +239,97 @@ spool(SID, 'e5', cand(5));
   const s = read(SID);
   eq('a rate-limited entry parks nothing', s.parked.length, 0);
   eq('...and leaves the entry owed at zero attempts', s.owed[0].attempts, 0);
+}
+
+reset();
+spool(SID, 'e5b', cand(5));
+spool(SID, 'e5c', cand(6));
+{
+  /**
+   * A 402 DESCRIBES THE ACCOUNT, NOT THE ENTRY: a credit or usage limit refuses every call
+   * identically until it is raised or the period resets, and the same bytes succeed then. Charged as
+   * 'rejected', SPOOL_MAX_ATTEMPTS flushes would park real candidates for good. More flushes than the
+   * budget, and both entries must still be owed, unparked, at zero attempts. The 402 also sets the
+   * over-limit latch, so only the FIRST flush sends anything: the rest skip before the classifier.
+   */
+  const f = fake({ status: 402, body: { errorCode: 'SUBSCRIPTION_LIMIT_EXCEEDED' } });
+  const first = await flush(SID, { fetchImpl: f.impl });
+  let receipt = null;
+  for (let i = 0; i < 9; i++) receipt = await flush(SID, { fetchImpl: f.impl });
+  const s = read(SID);
+  eq('an over-limit entry parks nothing after more flushes than the retry budget', s.parked.length, 0);
+  eq('...both entries stay owed at zero attempts', s.owed.map((o) => [o.externalId, o.attempts]), [['e5b', 0], ['e5c', 0]]);
+  eq('...the first flush halts on its first entry and names the reason', first.halted, 'over-limit');
+  eq('...and the latch it set means no later flush sends a request', f.calls.length, 1);
+  eq('...a latched flush says why', receipt.skipped, 'over-limit');
+  check('...nothing was marked failed on disk', !fs.readFileSync(P, 'utf8').includes('"op":"failed"'), '');
+  // The latch heals on its own (TTL) and deleting it is the manual override: the next flush retries,
+  // and once the limit has lifted the owed entries land.
+  clearOverLimit();
+  const ok = fake([{ status: 201, body: { id: 'r5b', externalId: 'e5b', payload: {} } }, { status: 201, body: { id: 'r5c', externalId: 'e5c', payload: {} } }]);
+  const after = await flush(SID, { fetchImpl: ok.impl });
+  eq('once the latch clears and the limit has lifted, both owed entries sync', [after.synced, read(SID).owed.length], [2, 0]);
+}
+reset();
+{
+  /**
+   * THE COST BOUND ACROSS SESSIONS. Without the latch, a Stop's drain halted each session on its first
+   * entry and then went on to the next, so an account at its limit paid one classifier call and one
+   * refused write per drained session on every Stop, for as long as the limit lasted. With it, one
+   * drain sends exactly one request, and a second drain inside the TTL sends none.
+   */
+  const sids = ['ol-1', 'ol-2', 'ol-3'];
+  for (const [i, sid] of sids.entries()) spool(sid, `ol${i}`, cand(40 + i));
+  let gated = 0;
+  const countingGate = async (fields) => { gated++; return { send: true, fields }; };
+  const f = fake({ status: 402, body: { errorCode: 'SUBSCRIPTION_LIMIT_EXCEEDED' } });
+  await drainAll(sids[0], { fetchImpl: f.impl, gateImpl: countingGate, maxSessions: 3 });
+  eq('a drain at the limit sends ONE request, not one per session', f.calls.length, 1);
+  eq('...and pays ONE classifier call', gated, 1);
+  await drainAll(sids[0], { fetchImpl: f.impl, gateImpl: countingGate, maxSessions: 3 });
+  eq('a second drain inside the TTL sends nothing and classifies nothing', [f.calls.length, gated], [1, 1]);
+  eq('...every session still owes its entry, unparked', sids.map((sid) => [read(sid).owed.length, read(sid).parked.length]), [[1, 0], [1, 0], [1, 0]]);
+  for (const sid of sids) { try { fs.unlinkSync(spoolPath(sid)); } catch { /* fine */ } }
+  clearOverLimit();
+}
+reset();
+{
+  /**
+   * THE IN-LOOP CHECK. When the drain's own session owes nothing (or there is none), the first 402
+   * comes from ANOTHER session inside the loop, and only the check inside the loop stops the rest.
+   */
+  const sids = ['om-1', 'om-2', 'om-3'];
+  for (const [i, sid] of sids.entries()) spool(sid, `om${i}`, cand(50 + i));
+  const f = fake({ status: 402, body: { errorCode: 'SUBSCRIPTION_LIMIT_EXCEEDED' } });
+  const receipts = await drainAll(null, { fetchImpl: f.impl, maxSessions: 3 });
+  eq('a drain with no own session also sends only one request', f.calls.length, 1);
+  // flush's own check would already skip the request; the loop's check also stops it reading the
+  // remaining spools, so the drain returns one receipt, not three skipped ones.
+  eq('...and stops visiting sessions after the 402', receipts.length, 1);
+  for (const sid of sids) { try { fs.unlinkSync(spoolPath(sid)); } catch { /* fine */ } }
+  clearOverLimit();
+}
+reset();
+spool(SID, 'e5t', cand(7));
+{
+  // The latch expires on its own: a marker older than SPOOL_OVER_LIMIT_RECHECK_MS no longer pauses.
+  const f = fake({ status: 402, body: { errorCode: 'SUBSCRIPTION_LIMIT_EXCEEDED' } });
+  await flush(SID, { fetchImpl: f.impl });
+  eq('a 402 writes the pause marker', fs.existsSync(overLimitFile()), true);
+  const old = Date.now() - 2 * 60 * 60_000;
+  fs.utimesSync(overLimitFile(), old / 1000, old / 1000);
+  const ok = fake({ status: 201, body: { id: 'r5t', externalId: 'e5t', payload: {} } });
+  const r = await flush(SID, { fetchImpl: ok.impl });
+  eq('an expired marker no longer pauses: the owed entry is sent and syncs', [ok.calls.length, r.synced], [1, 1]);
+}
+reset();
+{
+  // Only the spool sets the latch. A 402 on a lookup outside it (dispose, report --compare, the
+  // orphan-cap worker) must not push the next spooled write out by another hour.
+  const f = fake({ status: 402, body: { errorCode: 'SUBSCRIPTION_LIMIT_EXCEEDED' } });
+  const got = await bySession('any-session', { fetchImpl: f.impl });
+  eq('a lookup refused with 402 answers null', got, null);
+  eq('...and does not set the spool pause', fs.existsSync(overLimitFile()), false);
 }
 
 reset();
