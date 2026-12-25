@@ -39,6 +39,7 @@ import { stagedDir, stateDir, slug } from './paths.mjs';
 import { readState, writeState } from './state.mjs';
 import { renderLine, AUTHORITY } from './hit.mjs';
 import { CONTEXT_CAP, EVAL_DEBOUNCE_MS } from './config.mjs';
+import { mkdirPrivate } from './private-fs.mjs';
 
 // Re-entrance guard: no-op entirely inside the evaluator's own nested claude -p.
 if (process.env.VECTROS_RECALL_EVAL === '1') process.exit(0);
@@ -153,8 +154,8 @@ async function main() {
   // rather than absent — the case that would otherwise masquerade as this one.
   if (!API_KEY) return;
 
-  fs.mkdirSync(stateDir(), { recursive: true });
-  fs.mkdirSync(stagedDir(), { recursive: true });
+  mkdirPrivate(stateDir());
+  mkdirPrivate(stagedDir());
   const { value: state, state: stState } = loadState(sessionId); // state.mjs returns the RECEIPT
 
   // ── 1. INJECTOR (cheap, sync) ────────────────────────────────────────────

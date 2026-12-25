@@ -43,10 +43,10 @@
  * orients on a session whose promptCount is 0. Self-contained.
  */
 import { stdinText } from './optout.mjs'; // FIRST: the opt-out guard runs before anything below
-import fs from 'node:fs';
 import { hlog } from './hooklog.mjs';
 import { readState, writeState } from './state.mjs';
 import { stateDir } from './paths.mjs';
+import { mkdirPrivate } from './private-fs.mjs';
 
 if (process.env.VECTROS_RECALL_EVAL === '1') process.exit(0); // re-entrance guard
 
@@ -58,7 +58,7 @@ async function main() {
   const source = input.source || 'startup'; // startup | resume | clear
 
   try {
-    fs.mkdirSync(stateDir(), { recursive: true });
+    mkdirPrivate(stateDir());
     const { value: state, state: stState } = readState(sessionId);
     // The NEXT user prompt is this session's kickoff: recall.mjs spends the full orientation on
     // it. An explicit flag, not a promptCount proxy — see recall.mjs for why that proxy lies in

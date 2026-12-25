@@ -34,8 +34,8 @@ without ever writing to your knowledge base on their own:
 - **Disposition — you decide, always.** A captured candidate is *never* written into your live
   knowledge base automatically. It sits in a review queue until you (or the agent, with the right
   tool access — see "Recommended, not required" below) explicitly disposes of it: point it at a
-  real memory record, point it at existing documentation, or discard it. Nothing captured is
-  searchable or returned to any query until that happens.
+  real memory record, point it at existing documentation, or discard it. Until then a captured
+  candidate is stored without being indexed: no search finds it and the recall hooks never inject it.
 
 Everything fails open: a missing credential, an unreachable API, or a malformed config value
 degrades the affected hook to a no-op rather than breaking your turn. The one exception is the
@@ -70,8 +70,9 @@ README — this section exists so you never have to jump around to get from noth
    automatically at the start of a turn, and a background worker distills durable lessons out of a
    session once it accumulates enough new content. Nothing is written to your knowledge base yet —
    distilled candidates sit in a review queue.
-5. **Review and settle what got proposed**, whenever you want (there's no urgency — nothing is
-   lost by waiting, and nothing is searchable until you act):
+5. **Review and settle what got proposed**, within a week or so (a candidate offered on 7 different
+   days without an answer is set to `ignored`, which you can reverse with `--reopen`; nothing is
+   searchable until you act):
    ```bash
    cd ~/.claude/vectros-memory        # your runtime directory (VECTROS_MEMORY_HOME if overridden)
    node report.mjs                    # what's pending, across all sessions
@@ -112,9 +113,9 @@ Use `--dry-run` to see what `init` would do without writing anything.
   ```bash
   npm i -g @vectros-ai/cli
   vectros login
-  vectros bootstrap --blueprint agentic-sdlc --no-seed --yes
+  vectros bootstrap --tenant live --blueprint agentic-sdlc --no-seed --yes
   ```
-  Add `--tenant test` first to provision into an isolated test tenant before pointing this package
+  Use `--tenant test` first to provision into an isolated test tenant before pointing this package
   at real data. If you already provision `candidate`/`memory` some other way (your own blueprint,
   hand-created schemas), that works identically — nothing here depends on the blueprint's name.
 

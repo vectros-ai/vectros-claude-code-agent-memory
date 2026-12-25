@@ -52,6 +52,7 @@ import { excludedSessionCheck } from './exclusion.mjs';
 import { isStale, residualBySession, isReal, ageOf, blindSpots } from './residual.mjs';
 import { STALE_SESSION_MS, RESIDUAL_FLOOR_CHARS, SWEEP_DEBOUNCE_MS, HANDED_TTL_MS,
   MAX_FLUSH_PER_SWEEP } from './config.mjs';
+import { mkdirPrivate, writePrivate } from './private-fs.mjs';
 
 /**
  * RE-EXPORTED under the name this module has always published. It was
@@ -135,8 +136,8 @@ export function sweepDue(marker, nowMs, debounceMs, stat = fs.statSync) {
  */
 export function markSweepRun(marker, nowMs) {
   try {
-    fs.mkdirSync(path.dirname(marker), { recursive: true });
-    fs.writeFileSync(marker, String(nowMs));
+    mkdirPrivate(path.dirname(marker));
+    writePrivate(marker, String(nowMs));
     return true;
   } catch (e) {
     // Fail-open: a sweep with no working debounce still does the right work, just far more often

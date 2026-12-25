@@ -38,6 +38,7 @@ import { fence, recentMessages, evaluatorMessageText } from './transcript.mjs'; 
 import { clampQuery, EVAL_CONTRADICTION_MAX_CHARS, EVAL_CLAUDE_TIMEOUT_MS,
   EVAL_TRANSCRIPT_TAIL_CHARS, EVAL_TRANSCRIPT_TAIL_MSGS, EVAL_TOP_K,
   EVAL_SEARCH_TIMEOUT_MS } from './config.mjs';
+import { mkdirPrivate } from './private-fs.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // No STATE_DIR here on purpose: state.mjs owns that path. This file used to derive it itself,
@@ -368,7 +369,7 @@ async function main() {
     return;
   }
 
-  fs.mkdirSync(stagedDir(), { recursive: true });
+  mkdirPrivate(stagedDir());
   const pickup = path.join(stagedDir(), slug(sessionId) + '.json');
   const payload = {
     hits: kept,

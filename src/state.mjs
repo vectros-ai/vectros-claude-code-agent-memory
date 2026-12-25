@@ -9,10 +9,10 @@
  * corrupt read and a lost write are data loss. They stay non-fatal — a hook must never break a
  * turn — but they are never silent.
  */
-import fs from 'node:fs';
 import { readJsonSafe, writeFileAtomic } from './atomic.mjs';
 import { hlog } from './hooklog.mjs';
 import { stateDir, stateFor } from './paths.mjs';
+import { mkdirPrivate } from './private-fs.mjs';
 
 export const statePath = stateFor;
 
@@ -63,7 +63,7 @@ export function readState(sessionId, defaults = {}) {
 
 /** Publish this session's state atomically. Returns false (and logs) if the write was lost. */
 export function writeState(sessionId, state) {
-  try { fs.mkdirSync(stateDir(), { recursive: true }); } catch { /* silence-ok: best-effort mkdir; if the dir is genuinely unusable the writeFileAtomic below fails and WRITE LOST reports it with the real reason. Logging here would double-report the same event. */ }
+  try { mkdirPrivate(stateDir()); } catch { /* silence-ok: best-effort mkdir; if the dir is genuinely unusable the writeFileAtomic below fails and WRITE LOST reports it with the real reason. Logging here would double-report the same event. */ }
   const ok = writeFileAtomic(statePath(sessionId), JSON.stringify(state));
   if (!ok) hlog('state', 'WRITE LOST (rename stayed contended) — this update did not persist', sessionId);
   return ok;

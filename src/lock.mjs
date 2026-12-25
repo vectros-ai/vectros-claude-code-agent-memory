@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hlog } from './hooklog.mjs';
 import { LOCK_STALE_MS } from './config.mjs';
+import { PRIVATE_FILE_MODE, mkdirPrivate } from './private-fs.mjs';
 
 /**
  * A worker lock older than this is treated as dead. MUST exceed the worst-case drain
@@ -137,8 +138,8 @@ export function isHeld(lock, sessionId, { staleMs = STALE_MS, tag = 'capture' } 
  */
 export function claim(lock, sessionId, { tag = 'capture' } = {}) {
   try {
-    fs.mkdirSync(path.dirname(lock), { recursive: true });
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    mkdirPrivate(path.dirname(lock));
+    fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: PRIVATE_FILE_MODE });
     return { proceed: true, owned: true };
   } catch (e) {
     if (e.code === 'EEXIST') {

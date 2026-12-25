@@ -45,6 +45,7 @@ import { noRecordIds } from './spool.mjs';
 import { isReal } from './residual.mjs';
 import { excludedSessionCheck } from './exclusion.mjs';
 import { ORPHAN_CAP_DAYS, ORPHAN_CAP_DEBOUNCE_MS, ORPHAN_CAP_MAX_PER_RUN } from './config.mjs';
+import { mkdirPrivate, writePrivate } from './private-fs.mjs';
 
 /** Marker file holding the last check time — same pattern as reap.mjs's REAP_MARKER/sweep's
  * last-swept, and a FUNCTION for the same reason: a memoized module constant only honours
@@ -80,8 +81,8 @@ export function orphanCapDue(now = Date.now(), { marker = ORPHAN_CAP_MARKER(), d
 export function markOrphanCapChecked(now = Date.now()) {
   try {
     const m = ORPHAN_CAP_MARKER();
-    fs.mkdirSync(path.dirname(m), { recursive: true });
-    fs.writeFileSync(m, new Date(now).toISOString());
+    mkdirPrivate(path.dirname(m));
+    writePrivate(m, new Date(now).toISOString());
   } catch { /* silence-ok: same reasoning as reap.mjs's markReaped. */ }
 }
 

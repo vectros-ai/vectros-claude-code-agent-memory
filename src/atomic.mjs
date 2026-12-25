@@ -39,6 +39,7 @@
 import fs from 'node:fs';
 import path from 'node:path'; // rollAtomic/pruneGenerations resolve the archive dir
 import { tunables } from './config.mjs';
+import { PRIVATE_FILE_MODE } from './private-fs.mjs';
 
 /**
  * THE RETRY BUDGET comes from the config seam via `tunables()` rather than a named import, because
@@ -121,11 +122,29 @@ function sleepSync(ms) {
  * Publish `data` at `file` atomically. Readers see the whole old file or the whole new one.
  * Returns true on success. On failure the caller MUST log — a silent lost write is the bug
  * this module exists to kill.
+ *
+ * The result is owner-only (0600). The rename replaces the old file, mode included, so the mode is
+ * set on the temporary file, explicitly as well as at creation in case a stale temporary file of
+ * the same name survived a crash. `keepExistingMode` is for a file that belongs to the user rather
+ * than to this runtime (their Claude Code `settings.json`, a project's `MEMORY.md`): an existing
+ * file keeps the mode it had, and only a new one is created owner-only.
  */
-export function writeFileAtomic(file, data) {
+export function writeFileAtomic(file, data, { keepExistingMode = false } = {}) {
+  let mode = PRIVATE_FILE_MODE;
+  if (keepExistingMode) {
+    // A user's file may be a symbolic link (a dotfiles setup): write the file it points at, so the
+    // link survives instead of being replaced by a regular file.
+    try { file = fs.realpathSync(file); } catch { /* silence-ok: no file yet, or it cannot be resolved; the write below then goes to the path as given and reports its own failure. */ }
+    try { mode = fs.statSync(file).mode & 0o777; } catch { /* silence-ok: no file yet (or unreadable), so there is no mode to keep and the new file is created owner-only, the safer of the two. */ }
+  }
   const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, data);
+    // A temporary file of this name left by a crash is removed first, so the data is only ever
+    // written into a file this call created with the mode above ('wx': exclusive, and never through
+    // a symbolic link). The chmod then only has to undo the umask, for a kept mode wider than 0600.
+    try { fs.unlinkSync(tmp); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    fs.writeFileSync(tmp, data, { mode, flag: 'wx' }); // private-fs-ok: mode is PRIVATE_FILE_MODE, or the kept mode of a user's own file
+    if (process.platform !== 'win32') fs.chmodSync(tmp, mode);
   } catch {
     // silence-ok: the `false` return IS the receipt. This function's contract puts the log on the
     // caller ("On failure the caller MUST log"), and state.mjs:41 honours it with WRITE LOST.

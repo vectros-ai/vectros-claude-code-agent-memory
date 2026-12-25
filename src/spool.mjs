@@ -35,14 +35,15 @@ import { spoolDir, spoolFor, spoolOffFile, slug } from './paths.mjs';
 import { excludedSessionCheck } from './exclusion.mjs';
 import { SPOOL_MAX_ATTEMPTS, SPOOL_FLUSH_MAX_PER_RUN, SPOOL_DRAIN_MAX_SESSIONS } from './config.mjs';
 import { propose, paused, overLimited, markOverLimit, supersedeByExternalId, CHARGEABLE } from './candidates.mjs';
+import { appendPrivate, mkdirPrivate } from './private-fs.mjs';
 
 export const spoolPath = spoolFor;
 
 /** Append one event. Never throws — a hook must not break a turn. Returns false on a lost write. */
 export function append(sessionId, ev) {
   try {
-    fs.mkdirSync(spoolDir(), { recursive: true });
-    fs.appendFileSync(spoolPath(sessionId), JSON.stringify({ at: new Date().toISOString(), ...ev }) + '\n');
+    mkdirPrivate(spoolDir());
+    appendPrivate(spoolPath(sessionId), JSON.stringify({ at: new Date().toISOString(), ...ev }) + '\n');
     return true;
   } catch (e) {
     // NOT silence-ok, and this is the one place in the loop where it truly is not. A dropped spool

@@ -37,6 +37,7 @@ import fs from 'node:fs';
 import { rollAtomic } from './atomic.mjs';
 import { defaultHooksLog, SID_DISPLAY_LEN } from './paths.mjs';
 import { tunables } from './config.mjs';
+import { appendPrivate } from './private-fs.mjs';
 
 /** Where hlog() writes THIS call. Exported so tests/tools assert against the same path in use. */
 export function logPath() {
@@ -83,6 +84,6 @@ export function hlog(hook, msg, sessionId) {
       if (fs.statSync(log).size > maxBytes()) rollAtomic(log);
     } catch { /* silence-ok: no log yet — statSync ENOENT is the normal first-write case, and appendFileSync below creates it. Nothing is lost. */ }
     const sid = sessionId ? ` [${String(sessionId).slice(0, SID_DISPLAY_LEN)}]` : '';
-    fs.appendFileSync(log, `${new Date().toISOString()} ${hook.padEnd(9)}${sid} ${msg}\n`);
+    appendPrivate(log, `${new Date().toISOString()} ${hook.padEnd(9)}${sid} ${msg}\n`);
   } catch { /* silence-ok: THE one catch that cannot obey the receipt rule — this IS the logger, so its only receipt channel is itself. Observability must never break the hook it observes; a lost line is the accepted floor of the whole scheme. */ }
 }

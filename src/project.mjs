@@ -38,6 +38,7 @@ import { orphanedEditsDir, projectionLog, projectsDir } from './paths.mjs';
 import { writeFileAtomic } from './atomic.mjs';
 import { dirUnder, dirWithin, encodeProjectDir, normalizeDir, optOutEnvOn } from './exclusion.mjs';
 import { optOutConfig, PINNED_LIMIT, PINNED_MIN_PRIORITY, PROJECT_GIT_TIMEOUT_MS, PROJECT_HOOK_MAX_CHARS, PROJECT_TIMEOUT_MS } from './config.mjs';
+import { appendPrivate, mkdirPrivate, writePrivate } from './private-fs.mjs';
 
 
 /**
@@ -221,7 +222,7 @@ const BEGIN = '<!-- VECTROS-PINNED:BEGIN';
 const END = '<!-- VECTROS-PINNED:END -->';
 
 function log(msg) {
-  try { fs.appendFileSync(projectionLog(), `${new Date().toISOString()} ${msg}\n`); } catch { /* silence-ok: this IS a logger, so it has no channel to report its own failure — the same bind as hooklog.mjs:62. Every caller of log() also returns a receipt string that main() hlogs, so the event still surfaces on the other channel. */ }
+  try { appendPrivate(projectionLog(), `${new Date().toISOString()} ${msg}\n`); } catch { /* silence-ok: this IS a logger, so it has no channel to report its own failure — the same bind as hooklog.mjs:62. Every caller of log() also returns a receipt string that main() hlogs, so the event still surfaces on the other channel. */ }
 }
 const hash = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -330,9 +331,9 @@ export async function refreshPinnedBlock() {
       // Diverged: someone edited the generated block. Quarantine BEFORE overwriting — a cache
       // may be rebuilt, but we never destroy text a human/agent actually wrote.
       try {
-        fs.mkdirSync(orphanedEditsDir(), { recursive: true });
+        mkdirPrivate(orphanedEditsDir());
         const q = path.join(orphanedEditsDir(), `memory-md-${Date.now()}.md`);
-        fs.writeFileSync(q, currentBody);
+        writePrivate(q, currentBody);
         log(`DIVERGED: generated block was hand-edited; quarantined to ${q} before refresh`);
       } catch (e) { return `skip: diverged but quarantine FAILED (${e.code}) — file untouched, hand-edits preserved in place`; } // the returned string IS the receipt (main() hlogs it), and refusing to overwrite is the point: we never destroy text a human wrote.
     }
@@ -348,7 +349,7 @@ export async function refreshPinnedBlock() {
   //   2. no retry. On Windows `MoveFileEx` refuses to replace a file a reader holds open; the
   //      catch swallowed the EPERM and the projection was silently dropped. Measured: plain
   //      tmp+rename lost 56% of writes under contention. → `atomic.mjs`.
-  if (!writeFileAtomic(MEMORY_INDEX, next)) {
+  if (!writeFileAtomic(MEMORY_INDEX, next, { keepExistingMode: true })) {
     log('ERROR: write LOST (rename stayed contended) — MEMORY.md not refreshed this cycle');
     return 'skip: write lost';
   }

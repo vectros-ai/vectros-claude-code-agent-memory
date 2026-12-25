@@ -22,8 +22,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { claudeHome, memoryHome, credentialsFile } from './paths.mjs';
+import {
+  claudeHome, memoryHome, credentialsFile, stateDir, queueDir, locksDir, stagedDir, spoolDir, captureLogDir,
+  orphanedEditsDir, defaultHooksLog, projectionLog, configFile, workersOffFile, reapOffFile, orphanCapOffFile,
+  spoolOffFile, verdictMutationsOffFile, sweepMarker, candidateSchemaGapFile, overLimitBaseFile,
+} from './paths.mjs';
+import { logPath } from './hooklog.mjs';
+import { REAP_MARKER } from './reap.mjs';
+import { ORPHAN_CAP_MARKER } from './orphan-cap.mjs';
 import { writeFileAtomic, readJsonSafe } from './atomic.mjs';
+import { mkdirPrivate, tightenEntries, tightenTree, withGenerations } from './private-fs.mjs';
 import { storeOAuthToken, resolveActiveKeyringAlias, resolveKeyringSecretByAlias, isTestShapedSecret } from './creds.mjs';
 
 const require = createRequire(import.meta.url);
@@ -117,9 +125,53 @@ function setToken() {
   const existing = readJsonSafe(file, {});
   const creds = existing.value && typeof existing.value === 'object' ? existing.value : {};
   creds.CLAUDE_CODE_OAUTH_TOKEN = token;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, JSON.stringify(creds, null, 2) + '\n');
-  console.log(`stored CLAUDE_CODE_OAUTH_TOKEN in ${file} (plaintext — install/enable @napi-rs/keyring for at-rest encryption).`);
+  mkdirPrivate(path.dirname(file));
+  if (!writeFileAtomic(file, JSON.stringify(creds, null, 2) + '\n')) {
+    console.error(`could not write ${file} — the token was NOT stored.`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`stored CLAUDE_CODE_OAUTH_TOKEN in ${file} (plaintext, readable only by you — install/enable @napi-rs/keyring for at-rest encryption).`);
+  tightenRuntime();
+}
+
+/**
+ * Remove group and other access from what this runtime wrote. New files are already created
+ * owner-only; this is for a tree an earlier version wrote readable by every account on the machine.
+ * Runs on `init`, which is how every upgrade is deployed, and after `set-token`.
+ *
+ * The whole tree is tightened only when it is the dedicated default directory. A directory named by
+ * VECTROS_MEMORY_HOME may be one the user shares on purpose, so there only this runtime's own entries
+ * are restricted, each one itself and nothing inside it: its data directories (restricting a directory
+ * is what keeps others out of everything in it), its logs with their rotated generations, its config,
+ * markers and switch files, and the credentials file. The directory itself and anything else in it are
+ * left as they are. The hook log and the credentials file are also restricted wherever an override
+ * puts them.
+ */
+function tightenRuntime() {
+  const home = memoryHome();
+  const dedicated = path.resolve(home) === path.resolve(claudeHome(), 'vectros-memory');
+  const results = [];
+  if (dedicated) {
+    results.push(tightenTree(home));
+  } else {
+    const inHome = (p) => {
+      const rel = path.relative(home, p);
+      return !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+    const files = [defaultHooksLog(), projectionLog(), configFile(), workersOffFile(), reapOffFile(), orphanCapOffFile(),
+      spoolOffFile(), verdictMutationsOffFile(), sweepMarker(), REAP_MARKER(), ORPHAN_CAP_MARKER(),
+      candidateSchemaGapFile(), overLimitBaseFile()].filter(inHome);
+    results.push(tightenEntries([
+      stateDir(), queueDir(), locksDir(), stagedDir(), spoolDir(), captureLogDir(), orphanedEditsDir(),
+      ...files.flatMap(withGenerations),
+    ]));
+  }
+  results.push(tightenEntries([credentialsFile(), ...withGenerations(logPath())]));
+  const tightened = results.reduce((n, r) => n + r.tightened, 0);
+  if (tightened) console.log(`restricted ${tightened} file(s) and directories to your account only`);
+  if (!dedicated) console.log(`left ${home} itself as it is (VECTROS_MEMORY_HOME): only this runtime's own entries in it were restricted`);
+  for (const f of results.flatMap((r) => r.failed)) console.error(`could not restrict access to ${f} — check its permissions by hand`);
 }
 
 /** Copy every built file (hooks + prompts/) EXCEPT this installer itself into the runtime dir. */
@@ -128,17 +180,18 @@ function deployRuntime() {
   // unguarded — `--dry-run` created the runtime DIRECTORY for
   // real even though every file/keyring copy below it correctly checks `dryRun` first, silently
   // contradicting this package's own README/CHANGELOG claim that `--dry-run` makes no writes.
-  if (!dryRun) fs.mkdirSync(dest, { recursive: true });
+  if (!dryRun) mkdirPrivate(dest);
   let copied = 0;
   for (const f of fs.readdirSync(HERE)) {
     if (f === 'cli.mjs' || f === 'cli.mjs.map') continue; // the installer never deploys into the runtime it installs
     const src = path.join(HERE, f);
     const dst = path.join(dest, f);
     if (fs.statSync(src).isDirectory()) {
-      if (!dryRun) fs.cpSync(src, dst, { recursive: true });
+      if (!dryRun) fs.cpSync(src, dst, { recursive: true }); // private-fs-ok: tightened on the next line
     } else if (!dryRun) {
-      fs.copyFileSync(src, dst);
+      fs.copyFileSync(src, dst); // private-fs-ok: tightened on the next line
     }
+    if (!dryRun) tightenTree(dst);
     copied++;
   }
   console.log(`${dryRun ? '[dry-run] would deploy' : 'deployed'} ${copied} item(s) to ${dest}`);
@@ -208,9 +261,10 @@ function deployKeyring(dest) {
 
   const scopeDir = path.join(dest, 'node_modules', '@napi-rs');
   if (!dryRun) {
-    fs.mkdirSync(scopeDir, { recursive: true });
-    fs.cpSync(keyringPkgDir, path.join(scopeDir, 'keyring'), { recursive: true });
-    fs.cpSync(platformPkgDir, path.join(scopeDir, platformPkgName.split('/')[1]), { recursive: true });
+    mkdirPrivate(scopeDir);
+    fs.cpSync(keyringPkgDir, path.join(scopeDir, 'keyring'), { recursive: true }); // private-fs-ok: tightened below
+    fs.cpSync(platformPkgDir, path.join(scopeDir, platformPkgName.split('/')[1]), { recursive: true }); // private-fs-ok: tightened below
+    tightenTree(scopeDir);
   }
   console.log(`${dryRun ? '[dry-run] would deploy' : 'deployed'} @napi-rs/keyring + ${platformPkgName} to ${scopeDir}`);
 }
@@ -265,12 +319,16 @@ function mergeSettings(runtimeDir) {
     console.log(`[dry-run] would add ${added} matcher block(s) to ${settingsPath}`);
     return settingsPath;
   }
-  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true }); // private-fs-ok: Claude Code's own config directory, not this runtime's
   // Atomic, not a plain fs.writeFileSync: a truncate-then-write would put the user's ENTIRE global
   // Claude Code config (MCP servers, permissions, every other tool's hooks) at risk, not just the
   // block this function adds. `writeFileAtomic` is the tier used for credentials.json elsewhere
   // in this same file; settings.json is at least as consequential.
-  writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  if (!writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { keepExistingMode: true })) {
+    console.error(`could not write ${settingsPath} — the hooks were NOT wired. Re-run init.`);
+    process.exitCode = 1;
+    return null;
+  }
   console.log(`wired ${added} hook event(s) into ${settingsPath}`);
   return settingsPath;
 }
@@ -321,8 +379,12 @@ function pinKeyringAlias() {
     return;
   }
   creds.VECTROS_KEYRING_ALIAS = active;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, JSON.stringify(creds, null, 2) + '\n');
+  mkdirPrivate(path.dirname(file));
+  if (!writeFileAtomic(file, JSON.stringify(creds, null, 2) + '\n')) {
+    console.error(`  could not write ${file} — the keyring alias was NOT pinned. Re-run init.`);
+    process.exitCode = 1;
+    return;
+  }
   console.log(`  pinned keyring alias '${active}' to ${file} — hooks now resolve THIS identity`);
   console.log(`  regardless of what the CLI's active identity later becomes. To change it: edit`);
   console.log(`  that file, or delete its VECTROS_KEYRING_ALIAS line and re-run init.`);
@@ -351,6 +413,7 @@ switch (verb) {
     console.log('');
     console.log('Pinning the active keyring identity (hooks should not drift with a later `vectros switch`):');
     pinKeyringAlias();
+    if (!dryRun) tightenRuntime();
     if (settingsPath) printNextSteps(runtimeDir);
     break;
   }

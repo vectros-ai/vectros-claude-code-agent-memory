@@ -3,6 +3,27 @@
 All notable changes to `@vectros-ai/claude-code-agent-memory` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.15.3 — 2026-12-24
+
+Pre-1.0 / beta.
+
+To use this version, update the package and run `claude-code-agent-memory init` again: the hooks run from the deployed
+copy, not from the installed package.
+
+### Fixed
+
+- `set-token` and `init` report a file that could not be written and exit non-zero.
+
+### Security
+
+- **On macOS and Linux, the runtime's files and directories are readable only by you** (`0600` and `0700`), `credentials.json` included.
+  `init` and `set-token` apply this to existing files too. When `VECTROS_MEMORY_HOME` names the directory, only the runtime's own
+  entries in it are changed. On Windows, your user profile directory protects these files.
+
+### Docs
+
+- The README's `vectros bootstrap` examples name the tenant: CLI 1.0.0 requires `--tenant test|live`.
+
 ## 0.15.2 — 2026-12-11
 
 Pre-1.0 / beta.

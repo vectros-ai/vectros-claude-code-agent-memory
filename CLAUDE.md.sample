@@ -42,7 +42,7 @@ before you see the prompt. You do not have to ask for this — it already ran.
 
 When a session accumulates enough new transcript, a background worker distills candidates —
 durable facts, decisions, gotchas — and stages them in a review queue. Nothing in that queue is
-searchable or written to your knowledge base until you (or the agent, with the right tool access)
+searchable or becomes part of your knowledge base until you (or the agent, with the right tool access)
 explicitly disposes of it via `dispose.mjs`. Settling one well is worth more than settling one
 fast. Three questions, asked of every candidate before you settle it — and it's the second and
 third that are easy to skip:

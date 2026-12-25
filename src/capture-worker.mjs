@@ -48,6 +48,7 @@ import { spool, spoolSupersede, drainAll } from './spool.mjs';
 import { mapCapture } from './capture-map.mjs';
 import { sliceSince, fence } from './transcript.mjs';
 import { CAPTURE_CLAUDE_TIMEOUT_MS, DELTA_MAX_CHARS, MAX_WINDOWS_PER_RUN, NUDGE_TITLE_MAX_CHARS, NUDGE_FIELD_MAX_CHARS } from './config.mjs';
+import { appendPrivate, mkdirPrivate } from './private-fs.mjs';
 
 // Same untrusted-field rule as nudge.mjs/dispose.mjs — a prior candidate's title/kind is
 // model-authored with no length bound of its own. `fence()` (transcript.mjs) already strips the
@@ -333,8 +334,8 @@ function runWindow(sessionId, transcriptPath, fromOffset) {
 
   // Keep the human-readable review log (this is what a reviewer reads while judging capture).
   try {
-    fs.mkdirSync(captureLogDir(), { recursive: true });
-    fs.appendFileSync(path.join(captureLogDir(), slug(sessionId) + '.jsonl'), JSON.stringify({
+    mkdirPrivate(captureLogDir());
+    appendPrivate(path.join(captureLogDir(), slug(sessionId) + '.jsonl'), JSON.stringify({
       at: new Date().toISOString(), sessionId,
       mode: LIVE ? 'QUEUED (VECTROS_CAPTURE_LIVE set, but there is no live-write path — label only)'
         : 'QUEUED (the agent validates via dispose.mjs; this worker writes nothing)',

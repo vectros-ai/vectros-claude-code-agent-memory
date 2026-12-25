@@ -13,12 +13,12 @@
  * Emits nothing; never blocks. Self-contained.
  */
 import { stdinText } from './optout.mjs'; // FIRST: the opt-out guard runs before anything below
-import fs from 'node:fs';
 import { hlog } from './hooklog.mjs';
 import { readState, writeState } from './state.mjs';
 import { stateDir } from './paths.mjs';
 import { originDirs } from './exclusion.mjs';
 import { STASH_CHARS } from './config.mjs';
+import { mkdirPrivate } from './private-fs.mjs';
 
 // Re-entrance guard: no-op inside the mid-run evaluator's own nested `claude -p`
 // (which sets VECTROS_RECALL_EVAL=1), so it never re-fires the recall loop.
@@ -73,7 +73,7 @@ async function main() {
     return;
   }
 
-  fs.mkdirSync(stateDir(), { recursive: true });
+  mkdirPrivate(stateDir());
   const { value: state, state: stState } = readState(sessionId, { injectedIds: [], lastAssistant: '' });
   state.lastAssistant = msg.slice(-STASH_CHARS);
   // Remember WHERE this session's transcript is and WHEN it last spoke, so a

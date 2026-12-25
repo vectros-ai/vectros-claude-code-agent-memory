@@ -64,6 +64,7 @@ import {
   HANDED_TTL_MS, REAP_DEBOUNCE_MS, REAP_MAX_DELETES_PER_RUN,
   REAP_PHANTOM_AFTER_MS, REAP_QUEUE_AFTER_MS, REAP_STATE_AFTER_MS,
 } from './config.mjs';
+import { mkdirPrivate, writePrivate } from './private-fs.mjs';
 
 /**
  * Marker file holding the last reap time — same pattern as the sweep's `last-swept`, and a
@@ -602,8 +603,8 @@ export function reapDue(now = Date.now(), { marker = REAP_MARKER(), debounceMs =
 function markReaped(now = Date.now()) {
   try {
     const m = REAP_MARKER();
-    fs.mkdirSync(path.dirname(m), { recursive: true });
-    fs.writeFileSync(m, new Date(now).toISOString());
+    mkdirPrivate(path.dirname(m));
+    writePrivate(m, new Date(now).toISOString());
   } catch { /* silence-ok: the marker is a rate limit. Failing to stamp it means the next Stop scans again — wasted work, bounded by the debounce, and never a deletion that should not have happened. */ }
 }
 

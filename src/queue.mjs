@@ -68,6 +68,7 @@ import fs from 'node:fs';
 import { hlog } from './hooklog.mjs';
 import { queueDir, queueFor } from './paths.mjs';
 import { QUEUE_BODY_MAX_CHARS } from './config.mjs';
+import { appendPrivate, mkdirPrivate } from './private-fs.mjs';
 
 export const queuePath = queueFor;
 export const DISPOSITIONS = new Set(['stored', 'documented', 'ignored']);
@@ -92,8 +93,8 @@ function capBody(ev) {
 /** Append one event. Atomic; never throws (a hook must not break a turn). */
 export function append(sessionId, ev) {
   try {
-    fs.mkdirSync(queueDir(), { recursive: true });
-    fs.appendFileSync(queuePath(sessionId), JSON.stringify({ at: new Date().toISOString(), ...capBody(ev) }) + '\n');
+    mkdirPrivate(queueDir());
+    appendPrivate(queuePath(sessionId), JSON.stringify({ at: new Date().toISOString(), ...capBody(ev) }) + '\n');
     return true;
   } catch { /* silence-ok: the `false` return IS the receipt, and it is now CHECKED — capture-worker logs the dropped append, dispose surfaces it to the agent. Logging here too would fire twice per lost event. */ return false; }
 }

@@ -47,6 +47,7 @@ import { DISPOSITIONS } from './queue.mjs';
 export { DISPOSITIONS };
 import { gate } from './redact.mjs';
 import { kindOf, destOf } from './candidate-fields.mjs';
+import { writePrivate } from './private-fs.mjs';
 
 const BASE = (cred('VECTROS_API_BASE_URL') || 'https://api.vectros.ai').replace(/\/+$/, '');
 
@@ -124,7 +125,7 @@ export const overLimited = (now = Date.now()) => latchFresh(overLimitFile(), SPO
 /** Called by the spool when a flush halts on a 402. Returns whether the marker was written. */
 export function markOverLimit(sessionId) {
   try {
-    fs.writeFileSync(overLimitFile(), `${new Date().toISOString()} 402\n`);
+    writePrivate(overLimitFile(), `${new Date().toISOString()} 402\n`);
     hlog('spool', `the account is at a usage or credit limit (402): spooled writes are paused for `
       + `${Math.round(SPOOL_OVER_LIMIT_RECHECK_MS / 60_000)}min and stay owed (delete ${overLimitFile()} to retry now)`, sessionId);
     return true;
@@ -140,7 +141,7 @@ export function markOverLimit(sessionId) {
 
 function markSchemaGap(detail) {
   try {
-    fs.writeFileSync(gapFile(), `${new Date().toISOString()} ${detail}\n`);
+    writePrivate(gapFile(), `${new Date().toISOString()} ${detail}\n`);
   } catch { /* silence-ok: the marker is an OPTIMISATION (it bounds retry cost), not a correctness device. Failing to write it costs repeated 400s, which is what the un-marked path already does — it cannot cause a wrong answer. */ }
 }
 
