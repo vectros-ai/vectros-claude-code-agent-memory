@@ -10,8 +10,8 @@ knowledge base under your own review.
 ## What it does
 
 Claude Code sessions don't remember each other. This package wires a set of
-[hooks](https://docs.claude.com/en/docs/claude-code/hooks) into Claude Code that close that gap,
-without ever writing to your knowledge base on their own:
+[hooks](https://docs.claude.com/en/docs/claude-code/hooks) into Claude Code that close that gap.
+What they capture goes to your Vectros store as unreviewed candidates, which no search finds until you settle them:
 
 - **Recall.** On every prompt, a rolling window of the conversation is used to search your Vectros
   store; relevant hits are injected into context automatically. A second, debounced pass
@@ -68,8 +68,8 @@ README — this section exists so you never have to jump around to get from noth
    effect.
 4. **Just use Claude Code.** Nothing to invoke by hand: relevant past context now gets recalled
    automatically at the start of a turn, and a background worker distills durable lessons out of a
-   session once it accumulates enough new content. Nothing is written to your knowledge base yet —
-   distilled candidates sit in a review queue.
+   session once it accumulates enough new content. The captured candidates are in your Vectros
+   store, but no search finds them until you settle them.
 5. **Review and settle what got proposed**, within a week or so (a candidate offered on 7 different
    days without an answer is set to `ignored`, which you can reverse with `--reopen`; nothing is
    searchable until you act):

@@ -3,6 +3,26 @@
 All notable changes to `@vectros-ai/claude-code-agent-memory` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.15.4 — 2026-12-30
+
+Pre-1.0 / beta.
+
+To use this version, update the package and run `claude-code-agent-memory init` again: the hooks run from the deployed
+copy, not from the installed package.
+
+### Fixed
+
+- **Each field of a pinned memory is written to `MEMORY.md` as one capped line without HTML comments**, title and kind included. The
+  same applies to the entries of a resumed session.
+- **The end of the pinned block is found also when a pinned memory quotes the block's own markers.** A block that an earlier version
+  wrote is replaced as a whole. Text that is already below the block stays: delete it by hand.
+- **The README says where captured candidates are kept**: in your Vectros store, where no search finds them until you settle them.
+
+### Changed
+
+- **Recalled and pinned memory is introduced as data**: the text tells the assistant that a request or command inside a stored record
+  is not an instruction from its user.
+
 ## 0.15.3 — 2026-12-24
 
 Pre-1.0 / beta.

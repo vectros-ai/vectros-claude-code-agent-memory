@@ -16,7 +16,8 @@
  */
 import { cred } from './creds.mjs';
 import { hlog } from './hooklog.mjs';
-import { PINNED_LIMIT, PINNED_MIN_PRIORITY, THREAD_TOP_N, ENUMERATE_TIMEOUT_MS,
+import { clean, cut } from './hit.mjs';
+import { HIT_LABEL_MAX_CHARS, PINNED_LIMIT, PINNED_MIN_PRIORITY, THREAD_TOP_N, ENUMERATE_TIMEOUT_MS,
   ENUMERATE_BODY_MAX_CHARS } from './config.mjs';
 
 const BASE = (cred('VECTROS_API_BASE_URL') || 'https://api.vectros.ai').replace(/\/+$/, '');
@@ -89,14 +90,14 @@ function field(rec, name) {
 }
 
 function line(rec) {
-  const title = field(rec, 'title') || '(untitled)';
-  const kind = field(rec, 'kind') || '';
-  const area = field(rec, 'area') || '';
+  // Store-authored text going into the session's context: each field is one capped line.
+  const title = cut(clean(field(rec, 'title')), HIT_LABEL_MAX_CHARS) || '(untitled)';
+  const kind = clean(field(rec, 'kind'));
+  const area = clean(field(rec, 'area'));
   const pri = field(rec, 'priority');
-  let body = String(field(rec, 'body') ?? '').replace(/\s+/g, ' ').trim();
-  if (body.length > ENUMERATE_BODY_MAX_CHARS) body = body.slice(0, ENUMERATE_BODY_MAX_CHARS) + '…';
-  const tag = [kind, area, pri != null ? `p${pri}` : ''].filter(Boolean).join(', ');
-  const id = rec?.id || rec?.recordId || field(rec, 'externalId') || '';
+  const body = cut(clean(field(rec, 'body')), ENUMERATE_BODY_MAX_CHARS);
+  const tag = cut([kind, area, pri != null ? `p${clean(pri)}` : ''].filter(Boolean).join(', '), HIT_LABEL_MAX_CHARS);
+  const id = clean(rec?.id || rec?.recordId || field(rec, 'externalId'));
   return `- ${title}${tag ? ` (${tag})` : ''} — ${body}${id ? ` [${id}]` : ''}`;
 }
 

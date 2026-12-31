@@ -275,8 +275,8 @@ check('and state was still COMMITTED on that path, not skipped',
 // ─────────────────────────────────────────────────────────────────────────────
 // 2d. THE INJECTED BLOCK OVERFLOWS THE BUDGET — via the RESUMED-THREAD block (pinned is not
 //     injected), so this exercises the FIT loop on the content that is actually injected. `line()`
-//     caps the body at BODY_MAX=400 and the TITLE at nothing, so a big thread set overruns
-//     CONTEXT_CAP and `orientDropped` goes positive.
+//     caps the title and the body, so eight records fit at the default sizes: this case allows
+//     longer bodies, so the thread set overruns CONTEXT_CAP and `orientDropped` goes positive.
 //
 //     `orientDropped` does not gate the FLAG, only the served-marking. The drop is
 //     DETERMINISTIC: the retry re-renders the same block against the same budget and drops the
@@ -287,6 +287,7 @@ check('and state was still COMMITTED on that path, not skipped',
 //     pin is never suppressed from surfacing as a hit (a stale MEMORY.md must not hide it).
 // ─────────────────────────────────────────────────────────────────────────────
 console.log('\n=== 2d. RESUME: THREAD block overflows -> boundary consumed; pinned NOT injected, NOT suppressed ===');
+process.env.VECTROS_MEM_ENUMERATE_BODY_MAX_CHARS = '1200';
 reset(); seedPending('resume');
 r = await withStub(
   (url, body) => {
@@ -296,6 +297,7 @@ r = await withStub(
   },
   runRecall,
 );
+delete process.env.VECTROS_MEM_ENUMERATE_BODY_MAX_CHARS;
 check('no crash', !r.crash, r.crash);
 check('precondition: a THREAD block was delivered, partially (near cap)',
   r.injectedThread && r.ctx.length > 6000 && r.ctx.length <= 9500,
